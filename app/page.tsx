@@ -119,6 +119,7 @@ function UploadTab({ onDone }: { onDone: () => void }) {
   const [busy, setBusy] = useState(false);
   const [res, setRes] = useState<UploadRes | null>(null);
   const [over, setOver] = useState(false);
+  const [pick, setPick] = useState("");
   const input = useRef<HTMLInputElement>(null);
 
   async function send(file: File) {
@@ -165,11 +166,13 @@ function UploadTab({ onDone }: { onDone: () => void }) {
             onChange={(e) => { const f = e.target.files?.[0]; if (f) send(f); e.target.value = ""; }} />
         </div>
         <div className="row" style={{ marginTop: 10 }}>
-          <span className="muted">No file handy? Run a sample:</span>
-          <select defaultValue="" disabled={busy} onChange={(e) => { const v = e.target.value; e.target.value = ""; if (v) runSample(v); }}>
+          <span className="muted">No file handy? Try a sample:</span>
+          <select value={pick} disabled={busy} onChange={(e) => setPick(e.target.value)}>
             <option value="">Choose a sample file…</option>
             {SAMPLES.map(([f, d]) => <option key={f} value={f}>{f.replace(".xlsx", "")} — {d}</option>)}
           </select>
+          <button className="btn" disabled={busy || !pick} onClick={() => runSample(pick)}>Run sample</button>
+          {pick ? <a className="btn ghost" href={`/samples/${pick}`} download>Download</a> : <span className="btn ghost" style={{ opacity: 0.5, cursor: "default" }}>Download</span>}
         </div>
         {res && res.ok && (
           <div className="okbox">
@@ -186,22 +189,7 @@ function UploadTab({ onDone }: { onDone: () => void }) {
           </div>
         )}
       </div>
-      <div className="card">
-        <h3>Sample files</h3>
-        <p className="muted">Run a sample with one click, or download it to look inside. Use the “Delete” button on the Events tab to re-run the same event.</p>
-        <div className="grid">
-          {SAMPLES.map(([f, d]) => (
-            <div key={f} className="row" style={{ justifyContent: "space-between" }}>
-              <div><b>{f}</b><div className="muted">{d}</div></div>
-              <div className="row">
-                <button className="btn" disabled={busy} onClick={() => runSample(f)}>Run sample</button>
-                <a className="btn ghost" href={`/samples/${f}`} download>Download</a>
-              </div>
-            </div>
-          ))}
-        </div>
-      </div>
-    </>
+        </>
   );
 }
 
