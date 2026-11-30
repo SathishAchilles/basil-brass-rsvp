@@ -1,5 +1,5 @@
-// Email wording. Every subject starts with the event ID, except the exact
-// subject the case dictates (ESCALATION [G004]).
+// Email wording. Every subject starts with the event ID, so the host and guests can find the
+// thread; the VIP escalation keeps the case's exact "ESCALATION [G004]" after that prefix.
 
 export interface Ev {
   event_id: string;
@@ -141,7 +141,7 @@ export function finalHeadcountHostIntro(): string {
 
 export function vipEscalation(ev: Ev, g: Gu, reason: "no_reply" | "unclear", detail: string) {
   return {
-    subject: `ESCALATION [${g.guest_id}]`,
+    subject: `[${ev.event_id}] ESCALATION [${g.guest_id}]`,
     body: `Event: ${ev.event_id} (${ev.event_name})
 VIP guest: ${g.name} (${g.guest_id})
 

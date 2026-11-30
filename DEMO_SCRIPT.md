@@ -14,7 +14,7 @@ Use `sample_valid_dinner.xlsx` (EV-01, 12 guests, G003 and G004 are VIPs, capaci
 
 **2:30 Maybe, then clarify (45s).** G007: "Maybe, depends on work." → clarification email appears. Reply as G007: "Yes, just me, vegetarian." → counted; their place in the order is the clarifying reply.
 
-**3:15 VIP and escalation (60s).** G003 (VIP): reply "Yes, with 2 friends." G004 (VIP): say nothing. After one gap, Host alerts/Host inbox shows the VIP heads-up. At close, `ESCALATION [G004]` arrives; Host alerts tab shows it with Accept / Decline / Hold.
+**3:15 VIP and escalation (60s).** G003 (VIP): reply "Yes, with 2 friends." G004 (VIP): say nothing. After one gap, Host alerts/Host inbox shows the VIP heads-up. At close, `[EV-01] ESCALATION [G004]` arrives; Host alerts tab shows it with Accept / Decline / Hold.
 
 **4:15 Waitlist (45s).** Upload `sample_waitlist_demo.xlsx` (capacity 6): reply yes with plus-ones for several guests so a party does not fit. At close, show that party WAITLISTED whole and the waitlist email. Optionally upload `sample_party_over_4.xlsx` and reply "yes, 6 of us plus 5 cousins" to show the over-4 host alert.
 

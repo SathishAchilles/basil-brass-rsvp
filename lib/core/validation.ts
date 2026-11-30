@@ -7,6 +7,9 @@ import type {
   ValidationResult,
 } from "./types";
 
+/** The RSVP window must close within two hours of the upload. */
+export const MAX_WINDOW_MINUTES = 120;
+
 const GUEST_COLS = ["guest_id", "name", "email", "vip"] as const;
 const EVENT_COLS = [
   "event_id",
@@ -221,6 +224,14 @@ export function validateWorkbook(raw: RawWorkbook, ctx: ValidateContext = {}): V
             errors.push(err(col, "Event", rn, show(c), "a whole number of 1 or more"));
             ok = false;
           }
+        }
+        // The owner expects the final headcount within two hours of the upload.
+        if (nums.rsvp_window_minutes !== null && nums.rsvp_window_minutes > MAX_WINDOW_MINUTES) {
+          errors.push(
+            err("rsvp_window_minutes", "Event", rn, show(get("rsvp_window_minutes")),
+              `a whole number from 1 to ${MAX_WINDOW_MINUTES} (the final headcount is due within two hours of upload)`),
+          );
+          ok = false;
         }
 
         if (ok && m.dataRows.length === 1) {

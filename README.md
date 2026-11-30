@@ -24,7 +24,7 @@ Next.js (App Router, TypeScript) on Vercel · Neon Postgres · Google Gemini API
 npm install
 copy .env.example .env.local     # then fill in the values
 npm run dev                      # http://localhost:3000
-npm test                         # 139 unit tests (2 fail on purpose: see Rubric and tests)
+npm test                         # 140 unit tests
 npm run rubric                   # unit + Playwright suites, scored against the case (out of 100)
 ```
 
@@ -54,8 +54,8 @@ Vercel's free (Hobby) plan only allows cron jobs about once a day, which is too 
 
 ## Rules as built
 
-* Window closes `rsvp_window_minutes` after the first email (upload time). Reminder 1 = one gap after the invitation, reminder 2 = one gap after reminder 1; a reminder that would land on or after close is not sent.
-* Clarification: one per guest, separate from reminders. Still unclear => counts as `NO_REPLY` (not attending). VIP still unclear => `ESCALATION [G004]` to the host.
+* Window closes `rsvp_window_minutes` after the first email (upload time); the window may be at most 120 minutes, since the owner expects the final headcount within two hours. Reminder 1 = one gap after the invitation, reminder 2 = one gap after reminder 1; a reminder that would land on or after close is not sent.
+* Clarification: one per guest, separate from reminders. Still unclear => counts as `NO_REPLY` (not attending). VIP still unclear => `[EV-01] ESCALATION [G004]` to the host.
 * Seating is decided in one pass at close: VIPs first (by reply time among themselves), then everyone by the time of the reply that made their answer clear. Exact tie: single before party, then alphabetical. A party that does not fit is waitlisted whole; later parties that do fit are still seated.
 * Plus-ones: stated numbers up to 4 are taken as is. Vague: family = 1+3, friends = 1+2, spouse = 1+1. More than 4 is **not** auto-seated; the host gets an alert (Accept / Decline / Hold). Unaccepted at close, such a party shows as `WAITLISTED`.
 * VIPs: same two-reminder cap with warmer wording; host heads-up if a VIP has not replied one gap after reminder 1; host alerted at once if VIP yeses pass capacity (or at close).
@@ -115,10 +115,7 @@ One-time setup: `npm install` and `npx playwright install chromium`. No database
 | R11 | Email goes only to guests and the host, never the caterer | 5 |
 | R12 | (design choice) guest text is data; Gemini outage falls back; repeated close/tick never double-sends | 6 |
 
-**First recorded score: 85 / 100.** The two lost criteria are real gaps, and their tests are left failing on purpose:
-
-* R03: a window longer than two hours (e.g. 180 minutes) is accepted with no error or warning.
-* R10: the VIP escalation subject is `ESCALATION [G004]` with no `[EV-xx]` in front (`lib/templates.ts`).
+**Score: 100 / 100.** The first run scored 85: a window over two hours was accepted (R03), and the VIP escalation subject lacked the `[EV-xx]` prefix (R10). Both are fixed: windows over 120 minutes are rejected, and the escalation subject is `[EV-01] ESCALATION [G004]`.
 
 ### Test-only switches (never set these in production)
 

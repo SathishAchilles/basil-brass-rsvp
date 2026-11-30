@@ -50,4 +50,10 @@ describe("R03 reminders and window timing", () => {
     const said = [...up.errors, ...up.warnings].join("\n");
     expect(said).toMatch(/two hours|2 hours|120/i);
   });
+
+  it("[R03] a window of exactly two hours is still accepted", async () => {
+    const up = await upload({ guests: roster(2), event: eventRow({ gap: 30, window: 120 }) });
+    expect(up.errors).toEqual([]);
+    expect(up.ok).toBe(true);
+  });
 });
