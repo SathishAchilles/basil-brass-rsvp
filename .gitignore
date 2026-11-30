@@ -5,3 +5,8 @@ node_modules
 .vercel
 *.tsbuildinfo
 next-env.d.ts
+
+# test output
+.rubric/
+test-results/
+playwright-report/
