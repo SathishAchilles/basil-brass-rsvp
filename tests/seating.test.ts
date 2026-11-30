@@ -18,11 +18,11 @@ const st = (r: ReturnType<typeof computeSeating>) =>
   Object.fromEntries(r.lines.map((l) => [l.guest_id, l.status + ":" + l.seats]));
 
 describe("seating", () => {
-  it("VIP first regardless of reply time", () => {
+  it("[R07] VIP first regardless of reply time", () => {
     const r = computeSeating([g({ guest_id: "A", clear_at: 1 }), g({ guest_id: "V", vip: true, clear_at: 999 })], 1);
     expect(st(r)).toEqual({ A: "WAITLISTED:0", V: "ATTENDING:1" });
   });
-  it("others by reply time (earliest first)", () => {
+  it("[R07] others by reply time (earliest first)", () => {
     const r = computeSeating(
       [g({ guest_id: "late", clear_at: 50 }), g({ guest_id: "early", clear_at: 10 }), g({ guest_id: "mid", clear_at: 30 })],
       2,
@@ -40,12 +40,12 @@ describe("seating", () => {
     ];
     expect([...guests].sort(compareForSeating).map((x) => x.name)).toEqual(["Bob", "Zed", "Amy", "Cal"]);
   });
-  it("plus-ones take seats", () => {
+  it("[R06] plus-ones take seats", () => {
     const r = computeSeating([g({ guest_id: "A", plus_ones: 2 })], 3);
     expect(st(r).A).toBe("ATTENDING:3");
     expect(r.seatsUsed).toBe(3);
   });
-  it("party that does not fit is waitlisted whole, later smaller parties still fit", () => {
+  it("[R06][R07] party that does not fit is waitlisted whole, later smaller parties still fit", () => {
     const r = computeSeating(
       [g({ guest_id: "A", clear_at: 1 }), g({ guest_id: "P", plus_ones: 3, clear_at: 2 }), g({ guest_id: "S", clear_at: 3 })],
       3,
@@ -53,12 +53,12 @@ describe("seating", () => {
     expect(st(r)).toEqual({ A: "ATTENDING:1", P: "WAITLISTED:0", S: "ATTENDING:1" });
     expect(r.seatsUsed).toBe(2);
   });
-  it("capacity is never exceeded", () => {
+  it("[R06] capacity is never exceeded", () => {
     const guests = Array.from({ length: 30 }, (_, i) => g({ guest_id: "G" + i, plus_ones: i % 4 }));
     const r = computeSeating(guests, 25);
     expect(r.seatsUsed).toBeLessThanOrEqual(25);
   });
-  it("VIPs exceeding capacity: some VIPs waitlisted, flagged, non-VIPs fill leftovers", () => {
+  it("[R06][R07] VIPs exceeding capacity: some VIPs waitlisted, flagged, non-VIPs fill leftovers", () => {
     const guests = [
       g({ guest_id: "V1", vip: true, plus_ones: 2, clear_at: 1 }),
       g({ guest_id: "V2", vip: true, plus_ones: 2, clear_at: 2 }),
@@ -89,7 +89,7 @@ describe("seating", () => {
     );
     expect(st(r)).toEqual({ N: "DECLINED:0", S: "DECLINED:0", Q: "NO_REPLY:0", H: "DECLINED:0" });
   });
-  it("a waitlisted guest moves up when an earlier guest cancels (one pass)", () => {
+  it("[R07] a waitlisted guest moves up when an earlier guest cancels (one pass)", () => {
     const before = computeSeating([g({ guest_id: "A", clear_at: 1 }), g({ guest_id: "B", clear_at: 2 })], 1);
     expect(st(before).B).toBe("WAITLISTED:0");
     const after = computeSeating(

@@ -65,15 +65,15 @@ describe("final headcount format", () => {
     { guest_id: "G003", name: "C", status: "WAITLISTED" as const, seats: 0 },
     { guest_id: "G004", name: "D", status: "NO_REPLY" as const, seats: 0 },
   ];
-  it("exact guest lines", () => {
+  it("[R09] exact guest lines", () => {
     expect(formatGuestLines(lines)).toBe(
       "G001 | ATTENDING | 2\nG002 | DECLINED | 0\nG003 | WAITLISTED | 0\nG004 | NO_REPLY | 0",
     );
   });
-  it("subject starts with event id", () => {
+  it("[R09] subject starts with event id", () => {
     expect(finalHeadcountSubject("EV-01")).toBe("[EV-01] Final headcount");
   });
-  it("total counts seated only; dietary lines follow", () => {
+  it("[R09] total counts seated only; dietary lines follow", () => {
     expect(totalHeadcount(lines)).toBe(2);
     const body = formatFinalHeadcountBody(lines, { vegetarian: 2, "nut allergy": 1 });
     expect(body.startsWith("G001 | ATTENDING | 2\n")).toBe(true);
@@ -81,7 +81,7 @@ describe("final headcount format", () => {
     expect(body).toContain("vegetarian: 2");
     expect(body).toContain("nut allergy: 1");
   });
-  it("no dietary needs", () => {
+  it("[R09] no dietary needs", () => {
     expect(formatFinalHeadcountBody(lines, {})).toContain("Dietary requirements:\nnone");
   });
 });
@@ -91,22 +91,22 @@ describe("scheduling", () => {
   const MIN = 60000;
   const base = { replied: false, declined: false, remindersSent: 0, lastChaseAt: t0 };
   const close = closeAt(t0, 30);
-  it("close time", () => expect(close).toBe(t0 + 30 * MIN));
-  it("reminder 1 due one gap after the invitation", () => {
+  it("[R03] close time", () => expect(close).toBe(t0 + 30 * MIN));
+  it("[R03] reminder 1 due one gap after the invitation", () => {
     expect(reminderDue(base, 10, close, t0 + 9 * MIN)).toBeNull();
     expect(reminderDue(base, 10, close, t0 + 10 * MIN)).toBe(1);
   });
-  it("reminder 2 one gap after reminder 1, and never a third", () => {
+  it("[R03] reminder 2 one gap after reminder 1, and never a third", () => {
     const s1 = { ...base, remindersSent: 1, lastChaseAt: t0 + 10 * MIN };
     expect(reminderDue(s1, 10, close, t0 + 19 * MIN)).toBeNull();
     expect(reminderDue(s1, 10, close, t0 + 20 * MIN)).toBe(2);
     expect(reminderDue({ ...base, remindersSent: 2, lastChaseAt: t0 + 20 * MIN }, 10, close, t0 + 29 * MIN)).toBeNull();
   });
-  it("no reminder for guests who replied or declined", () => {
+  it("[R03] no reminder for guests who replied or declined", () => {
     expect(reminderDue({ ...base, replied: true }, 10, close, t0 + 11 * MIN)).toBeNull();
     expect(reminderDue({ ...base, declined: true }, 10, close, t0 + 11 * MIN)).toBeNull();
   });
-  it("no reminder that would land on or after close", () => {
+  it("[R03] no reminder that would land on or after close", () => {
     expect(reminderDue(base, 30, close, t0 + 31 * MIN)).toBeNull();
     expect(reminderDue(base, 40, close, t0 + 41 * MIN)).toBeNull();
   });
