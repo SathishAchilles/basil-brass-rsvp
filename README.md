@@ -24,7 +24,8 @@ Next.js (App Router, TypeScript) on Vercel · Neon Postgres · Google Gemini API
 npm install
 copy .env.example .env.local     # then fill in the values
 npm run dev                      # http://localhost:3000
-npm test                         # 77 unit tests
+npm test                         # 139 unit tests (2 fail on purpose: see Rubric and tests)
+npm run rubric                   # unit + Playwright suites, scored against the case (out of 100)
 ```
 
 Tables are created automatically on first request. No migration step.
@@ -89,13 +90,53 @@ Format: `Invalid field found: venue_capacity (Event, row 2): got "asbd", expecte
 
 Warnings that still run: extra columns, window not longer than the gap (no reminders), fewer than two gaps fit, VIPs alone exceed capacity.
 
+## Rubric and tests
+
+`npm run rubric` scores the build against the case (MESA T2 mid-term, Basil & Brass). It runs the Vitest suite and the Playwright suite offline, then prints one row per criterion, a total out of 100, and the failing tests behind every lost criterion. `npm run rubric -- --min 90` exits non-zero below 90.
+
+One-time setup: `npm install` and `npx playwright install chromium`. No database, Gemini key or Resend key is needed.
+
+* `tests/agent/*` drive `lib/agent.ts` end to end: upload, replies, reminders, close and host decisions run against an in-process Postgres (PGlite), a fake clock and a scripted Gemini (`tests/support/geminiScript.ts`). The outbox table is the evidence for what was emailed.
+* `e2e/*.spec.ts` run the real dashboard in Chromium against `next dev` on PGlite, a fake Gemini server (`e2e/fake-gemini.ts`) and a test-only route that moves an event's clock forward.
+* A test counts as evidence for a criterion when its title carries the tag, e.g. `[R04]`. A criterion earns its points only if it has at least one tagged test and all of them pass. The catalogue, with the case sentence behind each criterion, is in `rubric/criteria.json`.
+
+| ID | Criterion | Points |
+|---|---|---|
+| R01 | Rejected file tells the host clearly and sends nothing to guests | 10 |
+| R02 | One invitation per guest asking attendance, plus-ones and dietary needs | 6 |
+| R03 | Reminders after the gap, at most two, none at or after close; window within two hours | 10 |
+| R04 | Declined or stop-contact guests are never emailed again | 10 |
+| R05 | Maybe/unclear gets exactly one clarification; still unclear counts as not attending | 8 |
+| R06 | Plus-ones take seats; seated people never exceed capacity | 10 |
+| R07 | Over capacity: VIPs first, then reply order; waitlisted guests are told | 10 |
+| R08 | Silent VIP at close: not counted, separate `ESCALATION [Gxxx]` email to the host | 8 |
+| R09 | Exactly one Final headcount email: exact guest lines, total, dietary counts | 12 |
+| R10 | Every outbound subject starts with the event ID `[EV-xx]` | 5 |
+| R11 | Email goes only to guests and the host, never the caterer | 5 |
+| R12 | (design choice) guest text is data; Gemini outage falls back; repeated close/tick never double-sends | 6 |
+
+**First recorded score: 85 / 100.** The two lost criteria are real gaps, and their tests are left failing on purpose:
+
+* R03: a window longer than two hours (e.g. 180 minutes) is accepted with no error or warning.
+* R10: the VIP escalation subject is `ESCALATION [G004]` with no `[EV-xx]` in front (`lib/templates.ts`).
+
+### Test-only switches (never set these in production)
+
+| Variable | Effect |
+|---|---|
+| `DB_DRIVER=pglite` | in-process Postgres instead of Neon (`DATABASE_URL` is then not used) |
+| `GEMINI_BASE_URL` | send Gemini calls to this base URL (the fake server in tests) |
+| `ENABLE_TEST_ROUTES=1` | enables `POST /api/test/advance` (`{ eventId, minutes }`); otherwise it answers 404 |
+
+Ports used by Playwright: 3310 (app) and 3319 (fake Gemini).
+
 ## Code layout
 
 * `lib/core/*` pure, tested logic (validation, workbook reading, seating, plus-one/reply normalisation, dietary, scheduling, headcount format). No database or UI.
 * `lib/agent.ts` the state machine (upload, replies, tick, close, host decisions).
 * `lib/ai.ts`, `lib/email.ts`, `lib/db.ts`, `lib/templates.ts` integrations and wording.
 * `app/` dashboard and API routes. `scripts/make-samples.ts` regenerates `public/samples/*.xlsx`.
-* `tests/` unit tests (validation rules, VIP ordering, tie-break, whole-party waitlisting, over-capacity VIPs, over-4 plus-ones, scheduling, exact output format, shipped samples).
+* `tests/` unit tests (validation rules, VIP ordering, tie-break, whole-party waitlisting, over-capacity VIPs, over-4 plus-ones, scheduling, exact output format, shipped samples) and `tests/agent/` end-to-end agent tests; `e2e/` Playwright; `rubric/` and `scripts/rubric*.ts` the case rubric.
 
 ## Deploy
 

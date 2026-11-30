@@ -53,8 +53,8 @@ All commands run from the repo root `~/ws/basil-brass-rsvp`. Never set `RESEND_A
 
 ## 7. Integration check and docs
 
-- [ ] 7.1 Run `npm run typecheck`, `npm test`, `npm run test:e2e`, `npm run rubric`. Verify the only failing tagged tests are the R03 two-hour-window test and the R10 escalation-subject test, and the total is 85 / 100. If any other criterion fails, stop and report the failing test and the case sentence it checks; do not edit the test to make it pass.
-- [ ] 7.2 Add a "Rubric and tests" section to `README.md`: what `npm run rubric` does, one-time `npx playwright install chromium`, the env seams (`DB_DRIVER`, `GEMINI_BASE_URL`, `ENABLE_TEST_ROUTES`) and that they must never be set in production, the 12-criterion table, and the first recorded score with the two known gaps. Update the "77 unit tests" line to the new count. Verify the commands in the section run as written.
+- [x] 7.1 Run `npm run typecheck`, `npm test`, `npm run test:e2e`, `npm run rubric`. Verify the only failing tagged tests are the R03 two-hour-window test and the R10 escalation-subject test, and the total is 85 / 100. If any other criterion fails, stop and report the failing test and the case sentence it checks; do not edit the test to make it pass.
+- [x] 7.2 Add a "Rubric and tests" section to `README.md`: what `npm run rubric` does, one-time `npx playwright install chromium`, the env seams (`DB_DRIVER`, `GEMINI_BASE_URL`, `ENABLE_TEST_ROUTES`) and that they must never be set in production, the 12-criterion table, and the first recorded score with the two known gaps. Update the "77 unit tests" line to the new count. Verify the commands in the section run as written.
 
 ## Workflow follow-up
 
