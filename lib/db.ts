@@ -2,14 +2,43 @@ import { neon } from "@neondatabase/serverless";
 
 type Row = Record<string, unknown>;
 
-let _sql: ReturnType<typeof neon> | null = null;
-function client() {
-  if (!_sql) {
-    const url = process.env.DATABASE_URL;
-    if (!url) throw new Error("DATABASE_URL is not set");
-    _sql = neon(url);
-  }
-  return _sql;
+/** A database driver: run one parameterised query and return rows. */
+interface Driver {
+  query(text: string, params: unknown[]): Promise<Row[]>;
+}
+
+type PgliteLike = { query(text: string, params?: unknown[]): Promise<{ rows: unknown[] }> };
+const g = globalThis as typeof globalThis & { __bbPglite?: Promise<PgliteLike> };
+
+const usePglite = () => process.env.DB_DRIVER === "pglite";
+
+/** In-process Postgres for tests and offline runs (DB_DRIVER=pglite). One instance per process. */
+function pgliteDriver(): Driver {
+  g.__bbPglite ??= import("@electric-sql/pglite").then((m) => new m.PGlite() as unknown as PgliteLike);
+  return {
+    async query(text, params) {
+      const db = await g.__bbPglite!;
+      return (await db.query(text, params)).rows as Row[];
+    },
+  };
+}
+
+let _neon: ReturnType<typeof neon> | null = null;
+function neonDriver(): Driver {
+  return {
+    async query(text, params) {
+      if (!_neon) {
+        const url = process.env.DATABASE_URL;
+        if (!url) throw new Error("DATABASE_URL is not set");
+        _neon = neon(url);
+      }
+      return (await _neon.query(text, params)) as unknown as Row[];
+    },
+  };
+}
+
+function client(): Driver {
+  return usePglite() ? pgliteDriver() : neonDriver();
 }
 
 /** Run one parameterised query and return rows. */
@@ -20,6 +49,13 @@ export async function q<T = Row>(text: string, params: unknown[] = []): Promise<
 
 async function rawQ(text: string) {
   return client().query(text, []);
+}
+
+/** Tests only: empty every table. Refuses to run against anything but the in-process database. */
+export async function resetDbForTests(): Promise<void> {
+  if (!usePglite()) throw new Error("resetDbForTests only runs with DB_DRIVER=pglite");
+  await ensureSchema();
+  await rawQ(`TRUNCATE events, guests, messages, alerts, upload_log RESTART IDENTITY`);
 }
 
 let schemaReady: Promise<void> | null = null;

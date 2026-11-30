@@ -10,3 +10,4 @@ next-env.d.ts
 .rubric/
 test-results/
 playwright-report/
+AGENTS.md

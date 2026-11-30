@@ -38,7 +38,7 @@ Unit tests use `vi.useFakeTimers({ toFake: ["Date"] })` and `vi.setSystemTime()`
 - Reply reading: finds the text inside `<guest_reply>…</guest_reply>` and looks it up in a table of exact phrases → `ReplyReading` JSON (e.g. `"Yes, coming with my wife, she's veg"` → yes, 1 plus-one stated, veg/veg). An unknown phrase returns `status: "unclear"`, so missing script entries fail loudly in assertions instead of silently passing.
 - Dietary grouping: returns the `fallbackCategories()` mapping for each input, so counts are deterministic.
 - Clarification draft: returns a fixed body.
-Unit tests install it with `vi.stubGlobal("fetch", …)`; Playwright starts it as a tiny `node:http` server on port 3199 from `e2e/fake-gemini.ts` (started by Playwright's `webServer` array). A special phrase `__GEMINI_500__` makes the fake return HTTP 500 to prove the fallback reader (R12).
+Unit tests install it with `vi.stubGlobal("fetch", …)`; Playwright starts it as a tiny `node:http` server on port 3319 from `e2e/fake-gemini.ts` (started by Playwright's `webServer` array). A special phrase `__GEMINI_500__` makes the fake return HTTP 500 to prove the fallback reader (R12).
 - Alternative: leave `GEMINI_API_KEY` unset and use the keyword fallback. Rejected (user decision): it would only test the fallback path, not the normal one.
 
 ### D4. `POST /api/test/advance` for Playwright time travel
