@@ -1,0 +1,198 @@
+import { neon } from "@neondatabase/serverless";
+
+type Row = Record<string, unknown>;
+
+let _sql: ReturnType<typeof neon> | null = null;
+function client() {
+  if (!_sql) {
+    const url = process.env.DATABASE_URL;
+    if (!url) throw new Error("DATABASE_URL is not set");
+    _sql = neon(url);
+  }
+  return _sql;
+}
+
+/** Run one parameterised query and return rows. */
+export async function q<T = Row>(text: string, params: unknown[] = []): Promise<T[]> {
+  await ensureSchema();
+  return (await client().query(text, params)) as unknown as T[];
+}
+
+async function rawQ(text: string) {
+  return client().query(text, []);
+}
+
+let schemaReady: Promise<void> | null = null;
+export function ensureSchema(): Promise<void> {
+  if (!schemaReady) {
+    schemaReady = (async () => {
+      const stmts = [
+        `CREATE TABLE IF NOT EXISTS events (
+          event_id text PRIMARY KEY,
+          event_name text NOT NULL,
+          capacity int NOT NULL,
+          host_email text NOT NULL,
+          gap_min int NOT NULL,
+          window_min int NOT NULL,
+          status text NOT NULL DEFAULT 'running',
+          started_at float8 NOT NULL,
+          close_at float8 NOT NULL,
+          closed_at float8,
+          vip_over_alerted boolean NOT NULL DEFAULT false,
+          final_body text,
+          final_dietary jsonb,
+          warnings jsonb NOT NULL DEFAULT '[]'
+        )`,
+        `CREATE TABLE IF NOT EXISTS guests (
+          event_id text NOT NULL,
+          guest_id text NOT NULL,
+          ord int NOT NULL,
+          name text NOT NULL,
+          email text NOT NULL,
+          vip boolean NOT NULL,
+          answer text NOT NULL DEFAULT 'none',
+          stopped boolean NOT NULL DEFAULT false,
+          replied boolean NOT NULL DEFAULT false,
+          plus_ones int NOT NULL DEFAULT 0,
+          plus_basis text,
+          dietary_own text,
+          dietary_pp text,
+          needs_host boolean NOT NULL DEFAULT false,
+          host_declined boolean NOT NULL DEFAULT false,
+          clear_at float8,
+          last_reply_at float8,
+          reminders_sent int NOT NULL DEFAULT 0,
+          reminder1_at float8,
+          last_chase_at float8,
+          clarification_sent boolean NOT NULL DEFAULT false,
+          vip_silence_alerted boolean NOT NULL DEFAULT false,
+          vip_noreply_escalated boolean NOT NULL DEFAULT false,
+          vip_unclear_escalated boolean NOT NULL DEFAULT false,
+          final_status text,
+          final_seats int,
+          PRIMARY KEY (event_id, guest_id)
+        )`,
+        `CREATE TABLE IF NOT EXISTS messages (
+          id serial PRIMARY KEY,
+          event_id text NOT NULL,
+          guest_id text,
+          direction text NOT NULL,
+          kind text NOT NULL,
+          to_addr text,
+          from_addr text,
+          subject text NOT NULL,
+          body text NOT NULL,
+          created_at float8 NOT NULL,
+          reading jsonb,
+          delivery text NOT NULL DEFAULT 'queued',
+          delivery_note text
+        )`,
+        `CREATE INDEX IF NOT EXISTS messages_event ON messages (event_id, id)`,
+        `CREATE TABLE IF NOT EXISTS alerts (
+          id serial PRIMARY KEY,
+          event_id text NOT NULL,
+          guest_id text,
+          type text NOT NULL,
+          title text NOT NULL,
+          detail text NOT NULL,
+          status text NOT NULL DEFAULT 'pending',
+          created_at float8 NOT NULL,
+          resolved_at float8,
+          needs_decision boolean NOT NULL DEFAULT true,
+          payload jsonb
+        )`,
+        `CREATE TABLE IF NOT EXISTS upload_log (
+          id serial PRIMARY KEY,
+          created_at float8 NOT NULL,
+          filename text,
+          event_id text,
+          ok boolean NOT NULL,
+          errors jsonb NOT NULL DEFAULT '[]',
+          warnings jsonb NOT NULL DEFAULT '[]',
+          host_notified boolean NOT NULL DEFAULT false
+        )`,
+      ];
+      for (const s of stmts) await rawQ(s);
+    })().catch((e) => {
+      schemaReady = null;
+      throw e;
+    });
+  }
+  return schemaReady;
+}
+
+export interface EventRow {
+  event_id: string;
+  event_name: string;
+  capacity: number;
+  host_email: string;
+  gap_min: number;
+  window_min: number;
+  status: "running" | "closed";
+  started_at: number;
+  close_at: number;
+  closed_at: number | null;
+  vip_over_alerted: boolean;
+  final_body: string | null;
+  final_dietary: Record<string, number> | null;
+  warnings: string[];
+}
+
+export interface GuestDb {
+  event_id: string;
+  guest_id: string;
+  ord: number;
+  name: string;
+  email: string;
+  vip: boolean;
+  answer: "none" | "yes" | "no";
+  stopped: boolean;
+  replied: boolean;
+  plus_ones: number;
+  plus_basis: string | null;
+  dietary_own: string | null;
+  dietary_pp: string | null;
+  needs_host: boolean;
+  host_declined: boolean;
+  clear_at: number | null;
+  last_reply_at: number | null;
+  reminders_sent: number;
+  reminder1_at: number | null;
+  last_chase_at: number | null;
+  clarification_sent: boolean;
+  vip_silence_alerted: boolean;
+  vip_noreply_escalated: boolean;
+  vip_unclear_escalated: boolean;
+  final_status: string | null;
+  final_seats: number | null;
+}
+
+export interface MessageRow {
+  id: number;
+  event_id: string;
+  guest_id: string | null;
+  direction: "out" | "in";
+  kind: string;
+  to_addr: string | null;
+  from_addr: string | null;
+  subject: string;
+  body: string;
+  created_at: number;
+  reading: unknown;
+  delivery: string;
+  delivery_note: string | null;
+}
+
+export interface AlertRow {
+  id: number;
+  event_id: string;
+  guest_id: string | null;
+  type: string;
+  title: string;
+  detail: string;
+  status: "pending" | "accepted" | "declined" | "held" | "info";
+  created_at: number;
+  resolved_at: number | null;
+  needs_decision: boolean;
+  payload: Record<string, unknown> | null;
+}
