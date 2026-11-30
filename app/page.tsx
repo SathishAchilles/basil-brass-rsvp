@@ -104,7 +104,7 @@ export default function Page() {
         {tab === "Events" && <EventsTab events={events} now={now} onChange={refresh} onOpen={(id) => { setEventId(id); setTab("Guests"); }} />}
         {tab === "Guests" && <GuestsTab ev={cur} />}
         {tab === "Mail threads" && <ThreadsTab ev={cur} messages={state?.messages ?? []} onChange={refresh} />}
-        {tab === "Host alerts" && <AlertsTab alerts={state?.alerts ?? []} onChange={refresh} />}
+        {tab === "Host alerts" && <AlertsTab alerts={state?.alerts ?? []} events={events} onChange={refresh} />}
         {tab === "Headcount" && <HeadcountTab ev={cur} now={now} />}
         {tab === "Errors" && <ErrorsTab uploads={state?.uploads ?? []} messages={state?.messages ?? []} />}
       </main>
@@ -360,7 +360,7 @@ function MsgView({ m }: { m: Msg }) {
 }
 
 // ---------------------------------------------------------------- Alerts
-function AlertsTab({ alerts, onChange }: { alerts: Alert[]; onChange: () => void }) {
+function AlertsTab({ alerts, events, onChange }: { alerts: Alert[]; events: EventView[]; onChange: () => void }) {
   const [msg, setMsg] = useState<Record<number, string>>({});
   async function decide(id: number, decision: string) {
     const r = await fetch(`/api/alerts/${id}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ decision }) });
@@ -368,29 +368,79 @@ function AlertsTab({ alerts, onChange }: { alerts: Alert[]; onChange: () => void
     setMsg((m) => ({ ...m, [id]: j.message }));
     onChange();
   }
-  if (!alerts.length) return <div className="card muted">No host alerts. Escalations, late replies, parties over 4 and unusual replies will appear here.</div>;
+
+  const vipKeys = new Set(events.flatMap((e) => e.guests.filter((g) => g.vip).map((g) => `${e.event.event_id}|${g.guest_id}`)));
+  const isVip = (a: Alert) =>
+    a.type === "escalation" || a.type === "vip_over_capacity" || a.type === "vip_silence" || (!!a.guest_id && vipKeys.has(`${a.event_id}|${a.guest_id}`));
+  const isOpen = (a: Alert) => a.needs_decision && (a.status === "pending" || a.status === "held");
+  const vipOpen = alerts.filter((a) => isVip(a) && isOpen(a));
+  const otherOpen = alerts.filter((a) => !isVip(a) && isOpen(a));
+  const rest = alerts.filter((a) => !isOpen(a)).sort((a, b) => Number(isVip(b)) - Number(isVip(a)));
+
+  const card = (a: Alert) => (
+    <div key={a.id} className={`card alert ${a.status}${isVip(a) ? " vipcard" : ""}`}>
+      <div className="row" style={{ justifyContent: "space-between" }}>
+        <div>
+          {isVip(a) && <span className="pill vip">VIP</span>}{" "}
+          <span className={"pill " + (a.status === "pending" ? "bad" : a.status === "accepted" ? "ok" : "warn")}>{a.needs_decision ? a.status.toUpperCase() : "INFO"}</span>{" "}
+          <b>{a.event_id}</b> · {a.title}
+        </div>
+        <span className="muted">{fmt(a.created_at)}</span>
+      </div>
+      <pre>{a.detail}</pre>
+      {a.needs_decision && a.status !== "accepted" && a.status !== "declined" && (
+        <div className="row">
+          <button className="btn" onClick={() => decide(a.id, "accept")}>Accept</button>
+          <button className="btn ghost danger" onClick={() => decide(a.id, "decline")}>Decline</button>
+          <button className="btn ghost" onClick={() => decide(a.id, "hold")}>Hold</button>
+        </div>
+      )}
+      {msg[a.id] && <div className="muted" style={{ marginTop: 6 }}>{msg[a.id]}</div>}
+    </div>
+  );
+
+  const vipGuests = events.flatMap((e) => e.guests.filter((g) => g.vip).map((g) => ({ e, g })));
   return (
     <>
-      {alerts.map((a) => (
-        <div key={a.id} className={`card alert ${a.status}`}>
-          <div className="row" style={{ justifyContent: "space-between" }}>
-            <div>
-              <span className={"pill " + (a.status === "pending" ? "bad" : a.status === "accepted" ? "ok" : "warn")}>{a.needs_decision ? a.status.toUpperCase() : "INFO"}</span>{" "}
-              <b>{a.event_id}</b> · {a.title}
-            </div>
-            <span className="muted">{fmt(a.created_at)}</span>
+      <div className="card vipwatch">
+        <h3>VIP watch <span className="pill vip">{vipGuests.length} VIP{vipGuests.length === 1 ? "" : "s"}</span></h3>
+        <p className="muted">VIPs are seated first and escalated to you before anyone else. Anything here needs your attention first.</p>
+        {vipGuests.length === 0 ? (
+          <div className="muted">No VIP guests yet. Upload an event with VIPs (vip = Yes) and they will be tracked here live.</div>
+        ) : (
+          <div className="tblwrap">
+            <table>
+              <thead><tr><th>Event</th><th>VIP</th><th>Status</th><th>Plus-ones</th><th>Reminders</th><th>Last reply</th><th>Watch</th></tr></thead>
+              <tbody>
+                {vipGuests.map(({ e, g }) => {
+                  const silent = g.status === "NO REPLY YET";
+                  const closed = e.event.status === "closed";
+                  const flag = closed && g.status === "NO_REPLY" ? "Not counted, host decides" : silent && g.reminders_sent >= 1 ? "No reply after reminder" : g.status.startsWith("UNCLEAR") ? "Still unclear" : g.status.startsWith("HOLD") ? "Needs your decision" : "";
+                  return (
+                    <tr key={e.event.event_id + g.guest_id} style={flag ? { background: "var(--amber-l)" } : undefined}>
+                      <td>{e.event.event_id}</td>
+                      <td><b>{g.guest_id}</b> {g.name}</td>
+                      <td>{g.status}</td>
+                      <td>{g.answered === "yes" ? g.plus_ones : "—"}</td>
+                      <td>{g.reminders_sent} of 2</td>
+                      <td>{fmt(g.last_reply_at)}</td>
+                      <td>{flag ? <b style={{ color: "var(--red)" }}>{flag}</b> : <span className="muted">OK</span>}</td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
           </div>
-          <pre>{a.detail}</pre>
-          {a.needs_decision && a.status !== "accepted" && a.status !== "declined" && (
-            <div className="row">
-              <button className="btn" onClick={() => decide(a.id, "accept")}>Accept</button>
-              <button className="btn ghost danger" onClick={() => decide(a.id, "decline")}>Decline</button>
-              <button className="btn ghost" onClick={() => decide(a.id, "hold")}>Hold</button>
-            </div>
-          )}
-          {msg[a.id] && <div className="muted" style={{ marginTop: 6 }}>{msg[a.id]}</div>}
-        </div>
-      ))}
+        )}
+      </div>
+
+      {vipOpen.length > 0 && <h3 style={{ margin: "18px 0 8px" }}>VIP: act on these first ({vipOpen.length})</h3>}
+      {vipOpen.map(card)}
+      {otherOpen.length > 0 && <h3 style={{ margin: "18px 0 8px" }}>Other decisions ({otherOpen.length})</h3>}
+      {otherOpen.map(card)}
+      {rest.length > 0 && <h3 style={{ margin: "18px 0 8px" }}>Information and resolved</h3>}
+      {rest.map(card)}
+      {alerts.length === 0 && <div className="card muted">No open alerts. VIP escalations, late replies, parties over 4 plus-ones and unusual replies will be listed here, VIPs first.</div>}
     </>
   );
 }

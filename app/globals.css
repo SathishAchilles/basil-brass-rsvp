@@ -70,3 +70,6 @@ pre.mono { background: var(--card); border: 1px solid var(--line); border-radius
 .alert.declined { opacity: .7; }
 .alert pre { white-space: pre-wrap; font: 13px/1.5 inherit; margin: 6px 0; }
 .stat { font-size: 28px; font-weight: 700; }
+.alert.vipcard { border-left-color: var(--brass); box-shadow: 0 0 0 2px var(--brass-l); }
+.alert.vipcard.pending { border-left-color: var(--red); }
+.vipwatch { border: 2px solid var(--brass); background: var(--card); }
