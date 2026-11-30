@@ -8,7 +8,9 @@
     "start": "next start",
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
-    "samples": "tsx scripts/make-samples.ts"
+    "samples": "tsx scripts/make-samples.ts",
+    "test:e2e": "playwright test",
+    "rubric": "tsx scripts/rubric.ts"
   },
   "dependencies": {
     "@neondatabase/serverless": "^1.2.2",

@@ -46,7 +46,7 @@ Unit tests install it with `vi.stubGlobal("fetch", …)`; Playwright starts it a
 - Alternative: a server-side fake clock module (`now()` injected everywhere). More invasive; rejected for this change.
 
 ### D5. Tagging and the rubric runner
-- Criteria live in `rubric/criteria.json` (`id`, `kind`, `title`, `points`, `source`).
+- Criteria live in `rubric/criteria.json` (`id`, `kind`, `title`, `points`, `source`, `suites`). `suites` lists where a criterion expects evidence (`unit`, `e2e`), so a suite that produces no results zeroes exactly the criteria that depend on it.
 - Tests put tags at the start of their title: `it("[R04] declined guest never gets a reminder", …)`. Playwright: `test("[R01][R10] rejected file …", …)`.
 - `scripts/rubric.ts` (run with `tsx`):
   1. Runs `vitest run --reporter=json --outputFile=.rubric/vitest.json` and `playwright test --reporter=json` (Playwright writes to `.rubric/playwright.json` via `PLAYWRIGHT_JSON_OUTPUT_NAME`). Each run's exit code is ignored; only the files matter.
