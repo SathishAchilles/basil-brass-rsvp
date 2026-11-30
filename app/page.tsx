@@ -141,7 +141,7 @@ export default function Page() {
             <span className="note">Mock mail: every email goes to one inbox. The caterer is never emailed.</span>
           </div>
         )}
-        {tab === "Upload" && <UploadTab onDone={refresh} />}
+        {tab === "Upload" && <UploadTab onDone={refresh} onStarted={setEventId} />}
         {tab === "Events" && <EventsTab events={events} now={now} onChange={refresh} onOpen={(id) => { setEventId(id); setTab("Headcount"); }} />}
         {tab === "Guests" && <GuestsTab ev={cur} />}
         {tab === "Mail threads" && <ThreadsTab ev={cur} messages={state?.messages ?? []} onChange={refresh} />}
@@ -156,7 +156,7 @@ export default function Page() {
 // ---------------------------------------------------------------- Upload
 type UploadRes = { ok: boolean; event_id?: string; errors: string[]; warnings: string[]; hostNotified?: boolean; guestCount?: number };
 
-function UploadTab({ onDone }: { onDone: () => void }) {
+function UploadTab({ onDone, onStarted }: { onDone: () => Promise<void>; onStarted: (eventId: string) => void }) {
   const [busy, setBusy] = useState(false);
   const [res, setRes] = useState<UploadRes | null>(null);
   const [over, setOver] = useState(false);
@@ -166,16 +166,21 @@ function UploadTab({ onDone }: { onDone: () => void }) {
   async function send(file: File) {
     setBusy(true);
     setRes(null);
+    let started: string | null = null;
     try {
       const fd = new FormData();
       fd.append("file", file);
       const r = await fetch("/api/upload", { method: "POST", body: fd });
-      setRes(await r.json());
+      const j = (await r.json()) as UploadRes;
+      setRes(j);
+      if (j.ok && j.event_id) started = j.event_id;
     } catch (e) {
       setRes({ ok: false, errors: ["Could not reach the server: " + (e instanceof Error ? e.message : "unknown")], warnings: [] });
     } finally {
+      // Load the new event first, then select it, so the selection is never reset to an older event.
+      await onDone();
+      if (started) onStarted(started);
       setBusy(false);
-      onDone();
     }
   }
 
@@ -362,7 +367,7 @@ function ThreadView({ ev, guest, messages, onChange, onClose }: { ev: EventView;
         </div>
         {onClose && <button className="btn ghost icon" onClick={onClose} aria-label="Close thread"><X size={16} aria-hidden /></button>}
       </div>
-      <div className="msgs">
+      <div className="msgs" tabIndex={0} role="log" aria-label={guest ? `Emails with ${guest.name}` : "Emails to the host"}>
         {list.length === 0 && <div className="muted">No emails yet.</div>}
         {list.map((m) => <MsgView key={m.id} m={m} />)}
       </div>
@@ -510,21 +515,20 @@ function SeatTile({ x, y, rot, kind, scale, closed, held }: { x: number; y: numb
 type Held = { guest_id: string; name: string; party: number };
 
 const HELD_SHOWN = 8;
-const heldWidth = (h: Held) => 60 + Math.min(h.party, HELD_SHOWN) * 26 + (h.party > HELD_SHOWN ? 34 : 0) + 190;
+const heldWidth = (h: Held) => 60 + Math.min(h.party, HELD_SHOWN) * 26 + 190;
 
 /** A party waiting on the host: empty dashed chairs outside the seats, clickable to open the guest. */
 function HeldParty({ h, x, y, onSelect }: { h: Held; x: number; y: number; onSelect: (id: string) => void }) {
   const shown = Math.min(h.party, HELD_SHOWN);
   const w = heldWidth(h);
-  const tx = x + 32 + shown * 26 + (h.party > HELD_SHOWN ? 34 : 0) + 8;
+  const tx = x + 32 + shown * 26 + 8;
   return (
-    <g role="button" tabIndex={0} aria-label={`${h.guest_id} ${h.name}: party of ${h.party} held for your decision`} className="seat clickable held"
+    <g role="button" tabIndex={0} aria-label={`${h.guest_id} · party of ${h.party} held for your decision`} className="seat clickable held"
       onClick={() => onSelect(h.guest_id)} onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onSelect(h.guest_id); } }}>
       <rect x={x} y={y} width={w} height={54} rx={27} className="heldbox" />
       {Array.from({ length: shown }, (_, i) => <SeatTile key={i} x={x + 30 + i * 26} y={y + 29} rot={0} kind="free" held scale={0.5} closed={false} />)}
-      {h.party > HELD_SHOWN && <text x={x + 30 + shown * 26 + 8} y={y + 32} className="gs mid">+{h.party - HELD_SHOWN}</text>}
-      <text x={tx} y={y + 24} className="gh">{h.guest_id} · party of {h.party}</text>
-      <text x={tx} y={y + 41} className="gs">held for your decision</text>
+      <title>{`${h.name}: party of ${h.party}, held for your decision`}</title>
+      <text className="gh"><tspan x={tx} y={y + 24}>{`${h.guest_id} · party of ${h.party} `}</tspan><tspan x={tx} y={y + 41} className="gs">held for your decision</tspan></text>
     </g>
   );
 }
@@ -536,14 +540,16 @@ function SeatMap({ ev, selected, onSelect }: { ev: EventView; selected: string |
   const seats = buildSeats(ev.event.capacity, parties);
   const closed = ev.isFinal;
   const held: Held[] = closed ? [] : ev.guests.filter((g) => g.status.startsWith("HOLD")).map((g) => ({ guest_id: g.guest_id, name: g.name, party: g.plus_ones + 1 }));
+  // Accessible names start with the text shown on the seat (WCAG 2.5.3, label in name).
   const label = (s: Seat) => {
-    if (!s.guest_id) return `Seat ${s.n}: ${closed ? "empty" : "free"}`;
+    if (!s.guest_id) return `${closed ? "empty" : "free"}, seat ${s.n}`;
     const g = byId.get(s.guest_id);
-    return `Seat ${s.n}: ${s.guest_id} ${g?.name ?? ""}${s.own ? "" : ` (plus-one ${s.plusIndex})`}${g?.vip ? ", VIP" : ""}`;
+    const who = `${s.guest_id} ${g?.name ?? ""}`.trim();
+    return s.own ? `${who}${g?.vip ? ", VIP" : ""}, seat ${s.n}` : `+${s.plusIndex} with ${who}, seat ${s.n}`;
   };
   const interactive = (s: Seat) => s.guest_id
-    ? { role: "button", tabIndex: 0, "aria-label": label(s), onClick: () => onSelect(s.guest_id!), onKeyDown: (e: React.KeyboardEvent) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onSelect(s.guest_id!); } }, className: "seat clickable" + (selected && selected !== s.guest_id ? " dim" : "") + (selected === s.guest_id ? " sel" : "") }
-    : { "aria-label": label(s), className: "seat" + (selected ? " dim" : "") };
+    ? { role: "button", tabIndex: 0, "aria-label": label(s), "data-seat": s.n, "data-guest": s.guest_id, onClick: () => onSelect(s.guest_id!), onKeyDown: (e: React.KeyboardEvent) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onSelect(s.guest_id!); } }, className: "seat clickable" + (selected && selected !== s.guest_id ? " dim" : "") + (selected === s.guest_id ? " sel" : "") }
+    : { role: "img", "aria-label": label(s), "data-seat": s.n, className: "seat" + (selected ? " dim" : "") };
 
   if (layoutFor(ev.event.capacity) === "table") {
     const L = tableLayout(ev.event.capacity);
@@ -559,19 +565,21 @@ function SeatMap({ ev, selected, onSelect }: { ev: EventView; selected: string |
           const p = L.positions[i];
           const g = s.guest_id ? byId.get(s.guest_id) : null;
           return (
-            <g key={s.n} {...interactive(s)}>
-              <title>{label(s)}</title>
-              <SeatTile x={p.x} y={p.y} rot={p.rot} kind={s.kind} scale={1.32} closed={closed} />
-              <text x={p.x} y={p.y + 5} className={s.kind === "vip" || s.kind === "guest" ? "lbl on" : "lbl"}>
-                {s.guest_id ? (s.own ? s.guest_id : `+${s.plusIndex}`) : closed ? "empty" : "free"}
-              </text>
-              <text x={p.x} y={p.y + 60} className="sn">S{s.n}</text>
-              {s.kind === "vip" && g && (
-                <g aria-hidden>
-                  <circle cx={p.x + 22} cy={p.y - 22} r={11.5} className="badge-disc" />
-                  <Crown x={p.x + 22 - 7} y={p.y - 22 - 7} width={14} height={14} strokeWidth={2.2} className="brass" />
-                </g>
-              )}
+            <g key={s.n} className={"seatwrap" + (selected && selected !== s.guest_id ? " dim" : "")}>
+              <g {...interactive(s)}>
+                <title>{label(s)}</title>
+                <SeatTile x={p.x} y={p.y} rot={p.rot} kind={s.kind} scale={1.32} closed={closed} />
+                <text x={p.x} y={p.y + 5} className={s.kind === "vip" || s.kind === "guest" ? "lbl on" : "lbl"}>
+                  {s.guest_id ? (s.own ? s.guest_id : `+${s.plusIndex}`) : closed ? "empty" : "free"}
+                </text>
+                {s.kind === "vip" && g && (
+                  <g aria-hidden>
+                    <circle cx={p.x + 22} cy={p.y - 22} r={11.5} className="badge-disc" />
+                    <Crown x={p.x + 22 - 7} y={p.y - 22 - 7} width={14} height={14} strokeWidth={2.2} className="brass" />
+                  </g>
+                )}
+              </g>
+              <text x={p.x} y={p.y + 60} className="sn" aria-hidden>S{s.n}</text>
             </g>
           );
         })}
@@ -590,20 +598,24 @@ function SeatMap({ ev, selected, onSelect }: { ev: EventView; selected: string |
     if (last && last.gid === s.guest_id && last.row === p.row) { last.x1 = Math.min(last.x1, p.x); last.x2 = Math.max(last.x2, p.x); }
     else runs.push({ gid: s.guest_id, vip: s.kind === "vip" || s.kind === "vipplus", row: p.row, x1: p.x, x2: p.x, y: p.y });
   });
-  const vipSeats = seats.filter((s) => s.kind === "vip" || s.kind === "vipplus").length;
-  const vipRows = vipSeats ? Math.ceil(vipSeats / H.cols) : 0;
+  // VIP zone: one band per row, covering exactly the VIP seats in that row.
+  const vipBands = new Map<number, { x1: number; x2: number; y: number }>();
+  seats.forEach((s, i) => {
+    if (s.kind !== "vip" && s.kind !== "vipplus") return;
+    const p = H.positions[i];
+    const b = vipBands.get(p.row);
+    if (b) { b.x1 = Math.min(b.x1, p.x); b.x2 = Math.max(b.x2, p.x); } else vipBands.set(p.row, { x1: p.x, x2: p.x, y: p.y });
+  });
   const heldY = H.height + 16;
   const height = held.length ? heldY + held.length * 64 + 10 : H.height + 20;
   return (
     <svg className="map" viewBox={`0 0 ${H.width} ${height}`} role="group" aria-label={`Seat map: ${ev.seatsUsed} of ${ev.event.capacity} seats`}>
       <rect x={H.width / 2 - 200} y={40} width={400} height={38} rx={19} className="tablesurf" />
       <text x={H.width / 2} y={64} className="tt small">Head of the hall</text>
-      {vipRows > 0 && (
-        <>
-          <rect x={44} y={110} width={H.width - 88} height={vipRows * 50 - 10} rx={20} className="vipzone" />
-          <text x={36} y={134} className="hd end">VIP</text>
-        </>
-      )}
+      {[...vipBands.values()].map((b, i) => (
+        <rect key={i} x={b.x1 - 26} y={b.y - 22} width={b.x2 - b.x1 + 52} height={44} rx={22} className="vipzone" />
+      ))}
+      {vipBands.size > 0 && <text x={[...vipBands.values()][0].x1 - 32} y={[...vipBands.values()][0].y + 4} className="hd end">VIP</text>}
       {runs.filter((r) => r.x2 > r.x1).map((r, i) => (
         <rect key={i} x={r.x1 - 19} y={r.y - 19} width={r.x2 - r.x1 + 38} height={38} rx={19}
           className={"capsule" + (r.vip ? " vipc" : "") + (selected === r.gid ? " sel" : "")} />
@@ -627,6 +639,12 @@ function HeadcountTab({ ev, alerts, messages, onChange }: { ev: EventView | null
   const [sel, setSel] = useState<string | null>(null);
   const [notes, setNotes] = useState<Record<number, string>>({});
   useEffect(() => setSel(null), [ev?.event.event_id]);
+  useEffect(() => {
+    if (!sel) return;
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") setSel(null); };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [sel]);
   if (!ev) return <div className="glass panel empty">No event selected. Upload a file to see its seat map.</div>;
   const lines = ev.lines.map((l) => `${l.guest_id} | ${l.status} | ${l.seats}`).join("\n");
   const selGuest = sel ? ev.guests.find((g) => g.guest_id === sel) ?? null : null;

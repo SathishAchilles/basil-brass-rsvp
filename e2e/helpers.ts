@@ -29,3 +29,37 @@ type State = { messages: { event_id: string; guest_id: string | null; kind: stri
 export async function state(request: APIRequestContext): Promise<State> {
   return (await (await request.get("/api/state")).json()) as State;
 }
+
+const NAMES = ["Aarav Mehta", "Bhavna Shah", "Charu Nair", "Dev Kapoor", "Esha Joshi", "Farhan Qureshi", "Gauri Patil", "Harsh Vora", "Ishita Rao", "Jay Deshmukh", "Kavya Menon", "Lakshya Bose", "Meera Iyer", "Neil Dsouza", "Ojas Kulkarni", "Pooja Sinha"];
+
+/** Build an event workbook in memory: guests G001.. with the given VIP positions (1-based). */
+export async function eventFile(o: { id: string; name: string; capacity: number; guests: number; vips?: number[]; gap?: number; window?: number }) {
+  const ExcelJS = (await import("exceljs")).default;
+  const wb = new ExcelJS.Workbook();
+  const g = wb.addWorksheet("Guests");
+  g.addRow(["guest_id", "name", "email", "vip"]);
+  for (let i = 1; i <= o.guests; i++) {
+    const nm = NAMES[(i - 1) % NAMES.length] + (i > NAMES.length ? ` ${i}` : "");
+    g.addRow([`G${String(i).padStart(3, "0")}`, nm, `g${i}.${o.id.toLowerCase()}@example.com`, o.vips?.includes(i) ? "Yes" : "No"]);
+  }
+  const e = wb.addWorksheet("Event");
+  e.addRow(["event_id", "event_name", "venue_capacity", "host_email", "reminder_gap_minutes", "rsvp_window_minutes"]);
+  e.addRow([o.id, o.name, o.capacity, "host@basilbrass.example", o.gap ?? 5, o.window ?? 30]);
+  return { name: `${o.id}.xlsx`, mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", buffer: Buffer.from(await wb.xlsx.writeBuffer()) };
+}
+
+/** Create an event through the API (fresh: any earlier event with the same id is deleted first). */
+export async function seedEvent(request: APIRequestContext, o: Parameters<typeof eventFile>[0]) {
+  await deleteEvent(request, o.id);
+  const res = await request.post("/api/upload", { multipart: { file: await eventFile(o) } });
+  const j = await res.json();
+  expect(j.ok, JSON.stringify(j.errors)).toBe(true);
+}
+
+/** Open the Headcount tab on one event. */
+export async function openHeadcount(page: Page, eventId: string) {
+  await page.goto("/");
+  await openTab(page, "Headcount");
+  await page.locator("#event-pick").selectOption(eventId);
+  await expect(page.locator(".stagehead small")).toHaveText(eventId);
+}

@@ -23,6 +23,7 @@
     "resend": "^6.41.0"
   },
   "devDependencies": {
+    "@axe-core/playwright": "^4.14.1",
     "@electric-sql/pglite": "^0.6.1",
     "@playwright/test": "^1.65.1",
     "@types/node": "^26.6.11",

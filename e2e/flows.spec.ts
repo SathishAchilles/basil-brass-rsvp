@@ -1,0 +1,81 @@
+import { test, expect } from "@playwright/test";
+import fs from "node:fs";
+import { advance, openHeadcount, openTab, reply, seedEvent, state } from "./helpers";
+
+// Host and guest journeys beyond the happy path, all driven through the UI.
+test.describe.configure({ mode: "serial" });
+
+test.describe("UX flows", () => {
+  test.beforeAll(async ({ request }) => {
+    await seedEvent(request, { id: "EV-FL", name: "Flows Dinner", capacity: 20, guests: 8, vips: [1] });
+    await reply(request, "EV-FL", "G002", "Yes, 6 of us plus 5 cousins.");
+    await reply(request, "EV-FL", "G003", "Yes, 6 of us plus 5 cousins.");
+  });
+
+  const seatsOf = (page: import("@playwright/test").Page, gid: string) => page.locator(`svg.map [data-guest="${gid}"]`);
+
+  test("Accept on a held party seats it from the seat map", async ({ page }) => {
+    await openHeadcount(page, "EV-FL");
+    await expect(page.getByRole("button", { name: "G002 · party of 11 held for your decision" })).toBeVisible();
+    await page.locator(".decision").filter({ hasText: "G002" }).getByRole("button", { name: "Accept" }).click();
+    await expect(page.getByRole("button", { name: "G002 · party of 11 held for your decision" })).toHaveCount(0);
+    await expect(seatsOf(page, "G002")).toHaveCount(11);
+    await expect(page.locator(".count b")).toHaveText("11");
+  });
+
+  test("Decline on a held party moves it to declined", async ({ page }) => {
+    await openHeadcount(page, "EV-FL");
+    await page.locator(".decision").filter({ hasText: "G003" }).getByRole("button", { name: "Decline" }).click();
+    await expect(page.getByRole("button", { name: "G003 · party of 11 held for your decision" })).toHaveCount(0);
+    await expect(seatsOf(page, "G003")).toHaveCount(0);
+  });
+
+  test("replying as a not-yet-seated guest from the Headcount panel seats them", async ({ page }) => {
+    await openHeadcount(page, "EV-FL");
+    await page.locator("button.who").filter({ hasText: "G004 Dev Kapoor" }).click();
+    await page.getByRole("textbox").fill("Yes, coming with my wife.");
+    await page.getByRole("button", { name: "Send reply as guest" }).click();
+    await expect(page.locator(".msg.in").filter({ hasText: "Yes, coming with my wife." })).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(seatsOf(page, "G004")).toHaveCount(2);
+  });
+
+  test("a reply after close becomes a host decision and the map is locked", async ({ page, request }) => {
+    await advance(request, "EV-FL", 31);
+    await reply(request, "EV-FL", "G005", "Sorry, just realised I can come after all, just me.");
+    await openHeadcount(page, "EV-FL");
+    await expect(page.locator(".count span")).toContainText("final");
+    await expect(page.locator(".decision").filter({ hasText: "Late reply from Esha Joshi (G005)" })).toBeVisible();
+    await expect(page.locator(".live")).toContainText("Final headcount sent");
+    await openTab(page, "Host alerts");
+    await expect(page.getByText(/Late reply from Esha Joshi \(G005\)/).first()).toBeVisible();
+  });
+
+  test("every shipped bad file is rejected on screen and starts no event", async ({ page, request }) => {
+    const bad = fs.readdirSync("public/samples").filter((f) => f.startsWith("bad_"));
+    expect(bad.length).toBeGreaterThanOrEqual(5);
+    await page.goto("/");
+    for (const f of bad) {
+      const before = (await state(request)).messages.filter((m) => m.guest_id !== null && m.direction === "out").length;
+      await page.setInputFiles("input[type=file]", `public/samples/${f}`);
+      await expect(page.locator(".errbox"), f).toContainText("This file was rejected. Nothing was sent to guests.");
+      expect((await state(request)).messages.filter((m) => m.guest_id !== null && m.direction === "out").length, f).toBe(before);
+    }
+    await openTab(page, "Errors");
+    await expect(page.locator("section.glass.panel").filter({ hasText: "bad_many_errors.xlsx" }).first()).toBeVisible();
+  });
+
+  test("deleting an event from the Events tab asks first and removes it", async ({ page, request }) => {
+    await seedEvent(request, { id: "EV-DEL", name: "Delete Me Dinner", capacity: 10, guests: 3 });
+    await page.goto("/");
+    await openTab(page, "Events");
+    const card = page.locator("article.event").filter({ hasText: "Delete Me Dinner" });
+    await expect(card).toBeVisible();
+    page.once("dialog", (d) => d.dismiss());
+    await card.getByRole("button", { name: "Delete" }).click();
+    await expect(card).toBeVisible();
+    page.once("dialog", (d) => d.accept());
+    await card.getByRole("button", { name: "Delete" }).click();
+    await expect(card).toHaveCount(0);
+  });
+});

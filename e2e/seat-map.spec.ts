@@ -20,23 +20,23 @@ test.describe("seat map", () => {
     await reply(request, "EV-01", "G003", "Yes, bringing 2 friends."); // VIP replies last
 
     await openTab(page, "Headcount");
-    const seats = page.locator('svg.map [aria-label^="Seat "]');
+    const seats = page.locator("svg.map [data-seat]");
     await expect(seats).toHaveCount(14);
     await expect(page.locator(".count b")).toHaveText("6");
     // VIP party takes seats 1-3 even though it replied last; then G001 (2 seats), then G002.
-    await expect(seats.nth(0)).toHaveAttribute("aria-label", /^Seat 1: G003 Charu Nair, VIP$/);
-    await expect(seats.nth(1)).toHaveAttribute("aria-label", /^Seat 2: G003 .*plus-one 1/);
-    await expect(seats.nth(2)).toHaveAttribute("aria-label", /^Seat 3: G003 .*plus-one 2/);
-    await expect(seats.nth(3)).toHaveAttribute("aria-label", /^Seat 4: G001 Aarav Mehta$/);
-    await expect(seats.nth(5)).toHaveAttribute("aria-label", /^Seat 6: G002 /);
-    await expect(seats.nth(6)).toHaveAttribute("aria-label", "Seat 7: free");
+    await expect(seats.nth(0)).toHaveAttribute("aria-label", "G003 Charu Nair, VIP, seat 1");
+    await expect(seats.nth(1)).toHaveAttribute("aria-label", "+1 with G003 Charu Nair, seat 2");
+    await expect(seats.nth(2)).toHaveAttribute("aria-label", "+2 with G003 Charu Nair, seat 3");
+    await expect(seats.nth(3)).toHaveAttribute("aria-label", "G001 Aarav Mehta, seat 4");
+    await expect(seats.nth(5)).toHaveAttribute("aria-label", /^G002 .*, seat 6$/);
+    await expect(seats.nth(6)).toHaveAttribute("aria-label", "free, seat 7");
   });
 
   test("clicking a seat opens that guest's thread with the reply box", async ({ page }) => {
     await page.goto("/");
     await openTab(page, "Headcount");
     await page.locator("select").selectOption("EV-01");
-    await page.getByRole("button", { name: "Seat 4: G001 Aarav Mehta" }).click();
+    await page.getByRole("button", { name: "G001 Aarav Mehta, seat 4" }).click();
     await expect(page.getByRole("heading", { name: "Aarav Mehta · G001" })).toBeVisible();
     await expect(page.getByText("[EV-01] You're invited: Sharma Anniversary Dinner", { exact: true })).toBeVisible();
     await expect(page.getByRole("button", { name: "Send reply as guest" })).toBeVisible();
@@ -54,10 +54,10 @@ test.describe("seat map", () => {
     await page.reload();
     await openTab(page, "Headcount");
     await page.locator("select").selectOption("EV-04");
-    await expect(page.locator('svg.map [aria-label^="Seat "]')).toHaveCount(30);
+    await expect(page.locator("svg.map [data-seat]")).toHaveCount(30);
     await expect(page.locator("svg.map").getByText("Head of the hall")).toBeVisible();
-    await expect(page.locator('svg.map [aria-label="Seat 1: G002 Bhavna Shah"]')).toHaveCount(1);
-    await expect(page.getByRole("button", { name: /G001 Aarav Mehta: party of 11 held for your decision/ })).toBeVisible();
+    await expect(page.locator('svg.map [aria-label="G002 Bhavna Shah, seat 1"]')).toHaveCount(1);
+    await expect(page.getByRole("button", { name: "G001 · party of 11 held for your decision" })).toBeVisible();
     await expect(page.locator(".count b")).toHaveText("3");
   });
 });

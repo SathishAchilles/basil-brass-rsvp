@@ -26,6 +26,7 @@ export default defineConfig({
       reuseExistingServer: false,
       env: {
         DB_DRIVER: "pglite",
+        NEXT_DIST_DIR: ".next-e2e",
         ENABLE_TEST_ROUTES: "1",
         GEMINI_API_KEY: "test-key",
         GEMINI_BASE_URL: `http://127.0.0.1:${GEMINI_PORT}`,

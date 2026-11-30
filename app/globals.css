@@ -201,7 +201,7 @@ tr.flag td { background: rgba(214, 170, 78, 0.14); }
 .map .lbl.on { fill: #fff; }
 .map .sn { font-size: 10.5px; font-weight: 600; fill: var(--ink-3); }
 .map .gh { font-size: 13px; font-weight: 650; fill: #a3221b; text-anchor: start; }
-.map .gs { font-size: 11.5px; fill: var(--ink-3); text-anchor: start; }
+.map .gs { font-size: 11.5px; font-weight: 400; fill: var(--ink-3); text-anchor: start; }
 .map .gs.mid { font-weight: 650; fill: #a3221b; }
 .map .badge-disc { fill: #fff; stroke: var(--brass); stroke-width: 1.4; }
 .map .heldbox { fill: rgba(194, 42, 34, 0.07); stroke: var(--act); stroke-width: 1.5; stroke-dasharray: 6 5; }
@@ -211,7 +211,7 @@ tr.flag td { background: rgba(214, 170, 78, 0.14); }
 .map .capsule.sel { stroke: var(--ink); stroke-width: 2; }
 .map .seat { transition: opacity 200ms cubic-bezier(.2, .8, .2, 1); }
 .map .seat.clickable { cursor: pointer; }
-.map .seat.dim { opacity: 0.28; }
+.map .seat.dim, .map .seatwrap.dim .sn { opacity: 0.28; }
 .map .seat:focus, .map .seat:focus-visible { outline: none; }
 .map .held:focus-visible .heldbox { stroke-width: 2.6; }
 .map .seat.clickable:focus-visible rect:last-of-type, .map .seat.sel rect:last-of-type { stroke: var(--ink); stroke-width: 2.6; }
