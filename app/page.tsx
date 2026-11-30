@@ -137,6 +137,17 @@ function UploadTab({ onDone }: { onDone: () => void }) {
     }
   }
 
+  async function runSample(name: string) {
+    try {
+      const r = await fetch(`/samples/${name}`);
+      if (!r.ok) throw new Error("sample not found");
+      const blob = await r.blob();
+      await send(new File([blob], name, { type: blob.type }));
+    } catch (e) {
+      setRes({ ok: false, errors: ["Could not load the sample: " + (e instanceof Error ? e.message : "unknown")], warnings: [] });
+    }
+  }
+
   return (
     <>
       <div className="card">
@@ -152,6 +163,13 @@ function UploadTab({ onDone }: { onDone: () => void }) {
           {busy ? "Checking and starting…" : "Drop the .xlsx here, or click to choose a file"}
           <input ref={input} type="file" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" hidden
             onChange={(e) => { const f = e.target.files?.[0]; if (f) send(f); e.target.value = ""; }} />
+        </div>
+        <div className="row" style={{ marginTop: 10 }}>
+          <span className="muted">No file handy? Run a sample:</span>
+          <select defaultValue="" disabled={busy} onChange={(e) => { const v = e.target.value; e.target.value = ""; if (v) runSample(v); }}>
+            <option value="">Choose a sample file…</option>
+            {SAMPLES.map(([f, d]) => <option key={f} value={f}>{f.replace(".xlsx", "")} — {d}</option>)}
+          </select>
         </div>
         {res && res.ok && (
           <div className="okbox">
@@ -170,12 +188,15 @@ function UploadTab({ onDone }: { onDone: () => void }) {
       </div>
       <div className="card">
         <h3>Sample files</h3>
-        <p className="muted">Download one, then upload it above. Use the “Delete” button on the Events tab to re-run the same event.</p>
+        <p className="muted">Run a sample with one click, or download it to look inside. Use the “Delete” button on the Events tab to re-run the same event.</p>
         <div className="grid">
           {SAMPLES.map(([f, d]) => (
             <div key={f} className="row" style={{ justifyContent: "space-between" }}>
               <div><b>{f}</b><div className="muted">{d}</div></div>
-              <a className="btn ghost" href={`/samples/${f}`} download>Download</a>
+              <div className="row">
+                <button className="btn" disabled={busy} onClick={() => runSample(f)}>Run sample</button>
+                <a className="btn ghost" href={`/samples/${f}`} download>Download</a>
+              </div>
             </div>
           ))}
         </div>
