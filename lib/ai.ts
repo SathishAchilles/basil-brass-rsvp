@@ -11,7 +11,8 @@ export const aiConfigured = () => !!process.env.GEMINI_API_KEY;
 async function ask(system: string, user: string, opts: { json?: boolean; maxTokens?: number } = {}): Promise<string> {
   const key = process.env.GEMINI_API_KEY;
   if (!key) throw new Error("GEMINI_API_KEY is not set");
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(MODEL())}:generateContent`;
+  const base = (process.env.GEMINI_BASE_URL || "https://generativelanguage.googleapis.com").replace(/\/+$/, "");
+  const url = `${base}/v1beta/models/${encodeURIComponent(MODEL())}:generateContent`;
   const body = JSON.stringify({
     systemInstruction: { parts: [{ text: system }] },
     contents: [{ role: "user", parts: [{ text: user }] }],
