@@ -14,6 +14,8 @@ The system never emails the caterer. The dashboard shows a tally and a "ready to
 
 Upload · Events · Guests · Mail threads (with a box to reply *as* a guest, and Gemini's reading beside each reply) · Host alerts (Accept / Decline / Hold) · Headcount · Errors.
 
+**Headcount is a seat map.** Every seat of the venue is drawn and filled in seating priority order: VIP parties first (brass, with a crown badge on the guest's own seat), then everyone else in reply order (basil green; plus-ones in the lighter tile next to their guest). Seat numbers are priority order, not a real table plan. Events of up to 20 seats are drawn as one banquet table with the VIPs at the head; larger events as an open hall filled from the head of the hall, with each party grouped together. A party held for the host's decision waits outside the seats as dashed chairs. Click any seat to open that guest's thread and reply box; the exact Final headcount lines and the dietary counts sit beside the map. Icons are [Lucide](https://lucide.dev) (`lucide-react`).
+
 ## Stack
 
 Next.js (App Router, TypeScript) on Vercel · Neon Postgres · Google Gemini API · Resend · `exceljs`.
@@ -24,7 +26,7 @@ Next.js (App Router, TypeScript) on Vercel · Neon Postgres · Google Gemini API
 npm install
 copy .env.example .env.local     # then fill in the values
 npm run dev                      # http://localhost:3000
-npm test                         # 140 unit tests
+npm test                         # 145 unit tests
 npm run rubric                   # unit + Playwright suites, scored against the case (out of 100)
 ```
 

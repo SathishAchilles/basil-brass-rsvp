@@ -1,6 +1,6 @@
 import { q, type AlertRow, type EventRow, type GuestDb, type MessageRow } from "./db";
 import { toSeatingGuests } from "./agent";
-import { computeSeating } from "./core/seating";
+import { computeSeating, compareForSeating } from "./core/seating";
 import { countDietary, type DietaryPerson } from "./core/dietary";
 import { totalHeadcount } from "./core/headcount";
 import type { SeatingLine } from "./core/types";
@@ -24,14 +24,20 @@ export async function buildState() {
   const out = events.map((ev) => {
     const gs = guests.filter((g) => g.event_id === ev.event_id);
     let lines: SeatingLine[];
+    let seatOrder: string[];
     if (ev.status === "closed") {
       lines = gs.map((g) => ({
         guest_id: g.guest_id, name: g.name,
         status: (g.final_status ?? "NO_REPLY") as SeatingLine["status"],
         seats: g.final_status === "ATTENDING" ? (g.final_seats ?? 0) : 0,
       }));
+      // Seated guests in seating priority order (VIPs first, then reply order).
+      const seated = new Set(lines.filter((l) => l.status === "ATTENDING").map((l) => l.guest_id));
+      seatOrder = toSeatingGuests(gs.filter((g) => seated.has(g.guest_id))).sort(compareForSeating).map((g) => g.guest_id);
     } else {
-      lines = computeSeating(toSeatingGuests(gs), ev.capacity).lines;
+      const r = computeSeating(toSeatingGuests(gs), ev.capacity);
+      lines = r.lines;
+      seatOrder = r.seatedOrder;
     }
     const seatsUsed = totalHeadcount(lines);
     let dietary = ev.final_dietary;
@@ -59,6 +65,7 @@ export async function buildState() {
         noReply: count("NO_REPLY"),
       },
       lines,
+      seatOrder,
       dietary,
       isFinal: ev.status === "closed",
       pendingDecisions: pending,
