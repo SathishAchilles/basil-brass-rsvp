@@ -11,6 +11,14 @@ type PgliteLike = { query(text: string, params?: unknown[]): Promise<{ rows: unk
 const g = globalThis as typeof globalThis & { __bbPglite?: Promise<PgliteLike> };
 
 const usePglite = () => process.env.DB_DRIVER === "pglite";
+const usePostgres = () => process.env.DB_DRIVER === "postgres";
+
+/** Postgres schema that holds this app's tables when DB_DRIVER=postgres (kept out of `public`). */
+export function dbSchema(): string {
+  const s = process.env.DB_SCHEMA || "basil_brass";
+  if (!/^[a-z_][a-z0-9_]{0,62}$/.test(s)) throw new Error(`DB_SCHEMA "${s}" is not a valid schema name`);
+  return s;
+}
 
 /** In-process Postgres for tests and offline runs (DB_DRIVER=pglite). One instance per process. */
 function pgliteDriver(): Driver {
@@ -37,8 +45,46 @@ function neonDriver(): Driver {
   };
 }
 
+type PgSql = {
+  begin<T>(fn: (tx: { unsafe(text: string, params?: unknown[]): Promise<unknown[]> }) => Promise<T>): Promise<T>;
+  end(): Promise<void>;
+};
+const gp = globalThis as typeof globalThis & { __bbPg?: Promise<PgSql> };
+
+/**
+ * Any Postgres over TCP (DB_DRIVER=postgres), e.g. Supabase through its transaction pooler.
+ * Prepared statements are off for the pooler, and every query runs in a short transaction that
+ * pins search_path to this app's schema, so the tables never land in `public`.
+ */
+function postgresDriver(): Driver {
+  gp.__bbPg ??= import("postgres").then((m) => {
+    const url = process.env.DATABASE_URL;
+    if (!url) throw new Error("DATABASE_URL is not set");
+    return m.default(url, { prepare: false, max: 3, idle_timeout: 20, connect_timeout: 15 }) as unknown as PgSql;
+  });
+  const schema = dbSchema();
+  return {
+    async query(text, params) {
+      const sql = await gp.__bbPg!;
+      return sql.begin(async (tx) => {
+        await tx.unsafe(`SET LOCAL search_path TO "${schema}"`);
+        return [...(await tx.unsafe(text, params))] as Row[];
+      });
+    },
+  };
+}
+
+/** Tests only: close the TCP pool so a test process can exit. */
+export async function closeDbForTests(): Promise<void> {
+  if (gp.__bbPg) await (await gp.__bbPg).end();
+  gp.__bbPg = undefined;
+  schemaReady = null;
+}
+
 function client(): Driver {
-  return usePglite() ? pgliteDriver() : neonDriver();
+  if (usePglite()) return pgliteDriver();
+  if (usePostgres()) return postgresDriver();
+  return neonDriver();
 }
 
 /** Run one parameterised query and return rows. */
@@ -51,9 +97,10 @@ async function rawQ(text: string) {
   return client().query(text, []);
 }
 
-/** Tests only: empty every table. Refuses to run against anything but the in-process database. */
+/** Tests only: empty every table. Refuses to run except in-process or in a schema whose name ends in "_test". */
 export async function resetDbForTests(): Promise<void> {
-  if (!usePglite()) throw new Error("resetDbForTests only runs with DB_DRIVER=pglite");
+  if (!usePglite() && !(usePostgres() && dbSchema().endsWith("_test")))
+    throw new Error("resetDbForTests only runs with DB_DRIVER=pglite, or DB_DRIVER=postgres with a DB_SCHEMA ending in _test");
   await ensureSchema();
   await rawQ(`TRUNCATE events, guests, messages, alerts, upload_log RESTART IDENTITY`);
 }
@@ -63,6 +110,7 @@ export function ensureSchema(): Promise<void> {
   if (!schemaReady) {
     schemaReady = (async () => {
       const stmts = [
+        ...(usePostgres() ? [`CREATE SCHEMA IF NOT EXISTS "${dbSchema()}"`] : []),
         `CREATE TABLE IF NOT EXISTS events (
           event_id text PRIMARY KEY,
           event_name text NOT NULL,
@@ -148,6 +196,10 @@ export function ensureSchema(): Promise<void> {
           host_notified boolean NOT NULL DEFAULT false
         )`,
       ];
+      if (usePostgres()) {
+        // Row-level security on, no policies: only the server's own role reaches these tables.
+        for (const t of ["events", "guests", "messages", "alerts", "upload_log"]) stmts.push(`ALTER TABLE ${t} ENABLE ROW LEVEL SECURITY`);
+      }
       for (const s of stmts) await rawQ(s);
     })().catch((e) => {
       schemaReady = null;
