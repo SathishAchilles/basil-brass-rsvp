@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
-import { beforeEachAgent, afterEachAgent, upload, roster, eventRow, guestsOf, outbox, emailOf, tick } from "../support/agentHarness";
+import { beforeEachAgent, afterEachAgent, upload, roster, eventRow, guestsOf, outbox, emailOf, tick, finalBody, parseLines, alertsOf } from "../support/agentHarness";
 import { installFakeGemini } from "../support/fakeFetch";
 import { FakeGmail, ME, useFakeGmailEnv, clearGmailEnv } from "../support/fakeGmail";
 import { flushOutbox } from "@/lib/email";
@@ -140,6 +140,58 @@ describe("Gmail driver", () => {
     gmail.reply({ to: gmail.sentFor("G001")[0], from: ME, text: "", html: "<div>Yes, just me.</div><blockquote>old mail</blockquote>" });
     await pollInbox();
     expect((await inbound("G001"))[0]?.body).toBe("Yes, just me.");
+  });
+
+  it("a reply already in the inbox stops a due reminder, even when the regular inbox check is not due yet", async () => {
+    await start(1, { live: true });
+    process.env.GMAIL_POLL_SECONDS = "600"; // the regular check runs at most every 10 minutes
+    await tick({ flush: false }); // regular check runs now and finds nothing
+    vi.setSystemTime(Date.now() + 4 * 60_000);
+    gmail.reply({ to: gmail.sentTo(emailOf("G001"))[0], from: emailOf("G001"), text: "Can't make it, sorry." });
+    vi.setSystemTime(Date.now() + 2 * 60_000); // reminder due at 5 min; regular check not due until 10 min
+    const r = await tick({ flush: false });
+    expect(r.reminders).toBe(0);
+    expect(r.inbox).toMatchObject({ checked: 1, processed: 1 });
+    expect((await outbox("EV-01")).map((m) => m.kind)).not.toContain("reminder_1");
+    expect((await guestsOf("EV-01"))[0].answer).toBe("no");
+  });
+
+  it("a reply that reached the inbox before the deadline counts as on time even if it is read after it", async () => {
+    await start(2, { live: true });
+    vi.setSystemTime(Date.now() + 29 * 60_000); // window is 30 minutes
+    gmail.reply({ to: gmail.sentTo(emailOf("G001"))[0], from: emailOf("G001"), text: "Yes, coming with my wife." });
+    gmail.reply({ to: gmail.sentTo(emailOf("G002"))[0], from: emailOf("G002"), text: "Hmm, what's the dress code?" });
+    vi.setSystemTime(Date.now() + 2 * 60_000); // read at 31 minutes, after the close
+    const r = await tick({ flush: false });
+    expect(r.closed).toBe(1);
+    const lines = parseLines((await finalBody("EV-01"))!);
+    expect(lines.G001).toEqual({ status: "ATTENDING", seats: 2 });
+    expect((await alertsOf("EV-01")).map((a) => a.type)).not.toContain("late_reply");
+    // No "please reply by 10:30" clarification once 10:30 has passed.
+    expect((await outbox("EV-01")).filter((m) => m.kind === "clarification")).toHaveLength(0);
+    expect(lines.G002.status).toBe("NO_REPLY");
+  });
+
+  it("a reply that fails on a temporary Gmail error is retried on the next poll and counted once", async () => {
+    await start(1);
+    gmail.reply({ to: gmail.sentFor("G001")[0], from: ME, text: "Yes, just me." });
+    gmail.failGets = 1;
+    expect(await pollInbox()).toEqual({ checked: 1, processed: 0 });
+    expect((await seen())[0].outcome).toBe("retry");
+    expect(await pollInbox()).toEqual({ checked: 1, processed: 1 });
+    expect(await pollInbox()).toEqual({ checked: 0, processed: 0 });
+    expect(await inbound("G001")).toHaveLength(1);
+    expect((await guestsOf("EV-01"))[0].answer).toBe("yes");
+  });
+
+  it("a reply that keeps failing is given up after three tries, not retried forever", async () => {
+    await start(1);
+    gmail.reply({ to: gmail.sentFor("G001")[0], from: ME, text: "Yes, just me." });
+    gmail.failGets = 10;
+    for (let i = 0; i < 5; i++) await pollInbox();
+    expect(gmail.failGets).toBe(7); // three attempts used
+    const [s] = await seen();
+    expect(s.outcome).toMatch(/^error: Gmail 503/);
   });
 
   it("a Gmail outage does not stop tick(): reminders and closing still run", async () => {

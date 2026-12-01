@@ -200,6 +200,7 @@ export function ensureSchema(): Promise<void> {
           guest_id text,
           outcome text NOT NULL
         )`,
+        `ALTER TABLE inbound_seen ADD COLUMN IF NOT EXISTS attempts int NOT NULL DEFAULT 1`,
         `CREATE TABLE IF NOT EXISTS alerts (
           id serial PRIMARY KEY,
           event_id text NOT NULL,

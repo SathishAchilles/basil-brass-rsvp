@@ -32,6 +32,8 @@ export class FakeGmail {
   /** Put every sent mail in one thread, as Gmail can do for identical subjects. */
   oneThread = false;
   failList = false;
+  /** Fail this many single-message reads with a 503 (a temporary Gmail error). */
+  failGets = 0;
   private seq = 0;
 
   private nextId() {
@@ -59,6 +61,10 @@ export class FakeGmail {
     }
     const one = path.match(/^\/messages\/([0-9a-f]+)$/);
     if (one) {
+      if (this.failGets > 0 && u.searchParams.get("format") === "full") {
+        this.failGets--;
+        return json({ error: { message: "backend unavailable" } }, 503);
+      }
       const m = this.messages.find((x) => x.id === one[1]);
       if (!m) return json({ error: { message: "not found" } }, 404);
       const headers = Object.entries(m.headers).map(([name, value]) => ({ name, value }));

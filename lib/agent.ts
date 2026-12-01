@@ -155,7 +155,12 @@ export async function handleUpload(buf: Buffer, filename: string): Promise<Uploa
 
 export class ReplyError extends Error {}
 
-export async function processReply(eventId: string, guestId: string, rawText: string) {
+/**
+ * `receivedAt` is when the reply reached the mailbox (Gmail's internalDate). A reply that arrived
+ * before the deadline counts as on time even if the inbox is read after it.
+ */
+export async function processReply(eventId: string, guestId: string, rawText: string, opts: { receivedAt?: number } = {}) {
+  const at = Math.min(Date.now(), opts.receivedAt ?? Date.now());
   const text = rawText.trim();
   if (!text) throw new ReplyError("The reply is empty.");
   let ev = await getEvent(eventId);
@@ -163,14 +168,14 @@ export async function processReply(eventId: string, guestId: string, rawText: st
   const guest = await getGuest(eventId, guestId);
   if (!guest) throw new ReplyError(`Guest ${guestId} was not found in ${eventId}.`);
 
-  if (ev.status === "running" && Date.now() >= ev.close_at) {
+  if (ev.status === "running" && at >= ev.close_at) {
     await closeEvent(eventId);
     ev = (await getEvent(eventId))!;
   }
 
   const thread = await q<MessageRow>(`SELECT * FROM messages WHERE event_id=$1 AND guest_id=$2 ORDER BY id`, [eventId, guestId]);
   const lastOut = [...thread].reverse().find((m) => m.direction === "out");
-  const now = Date.now();
+  const now = at;
   const inserted = await q<{ id: number }>(
     `INSERT INTO messages (event_id,guest_id,direction,kind,from_addr,to_addr,subject,body,created_at,delivery)
      VALUES ($1,$2,'in','reply',$3,$4,$5,$6,$7,'received') RETURNING id`,
@@ -266,7 +271,8 @@ async function handleLiveReply(ev: EventRow, guest: GuestDb, text: string, r: Re
     });
   }
 
-  if ((r.status === "maybe" || r.status === "unclear") && prev === "none" && mailable) {
+  // No clarification once the deadline has passed (a reply received on time but read after it).
+  if ((r.status === "maybe" || r.status === "unclear") && prev === "none" && mailable && Date.now() < ev.close_at) {
     if (!guest.clarification_sent) {
       const claimed = await q(`UPDATE guests SET clarification_sent=true WHERE event_id=$1 AND guest_id=$2 AND NOT clarification_sent RETURNING guest_id`, [id.e, id.g]);
       if (claimed.length) {
@@ -325,9 +331,15 @@ export function resetInboxPollForTests() {
  * Only messages on threads the agent started are opened; the rest of the inbox is never read.
  * Each inbox message is claimed once in inbound_seen, so polling again never double-counts.
  */
-export async function pollInbox(): Promise<{ checked: number; processed: number }> {
+/** Even a forced poll waits this long after the previous one. */
+const FORCED_POLL_GAP_MS = 10_000;
+/** A claim this old belongs to a run that died mid-way; another poll may take it over. */
+const CLAIM_STALE_MS = 2 * 60_000;
+const MAX_INBOUND_ATTEMPTS = 3;
+
+export async function pollInbox(opts: { force?: boolean } = {}): Promise<{ checked: number; processed: number }> {
   if (mailDriver() !== "gmail") return { checked: 0, processed: 0 };
-  const every = Number(process.env.GMAIL_POLL_SECONDS ?? 60) * 1000;
+  const every = opts.force ? Math.min(FORCED_POLL_GAP_MS, Number(process.env.GMAIL_POLL_SECONDS ?? 60) * 1000) : Number(process.env.GMAIL_POLL_SECONDS ?? 60) * 1000;
   if (Date.now() - lastPoll < every) return { checked: 0, processed: 0 };
   lastPoll = Date.now();
 
@@ -346,7 +358,15 @@ export async function pollInbox(): Promise<{ checked: number; processed: number 
   for (const o of ours) owners.set(o.ext_thread_id, [...(owners.get(o.ext_thread_id) ?? []), o]);
   const skip = new Set([
     ...(await q<{ ext_id: string }>(`SELECT ext_id FROM messages WHERE ext_id = ANY($1::text[])`, [ids])).map((r) => r.ext_id), // our own sent mail
-    ...(await q<{ ext_id: string }>(`SELECT ext_id FROM inbound_seen WHERE ext_id = ANY($1::text[])`, [ids])).map((r) => r.ext_id),
+    // Done or given up. A reply that failed on a temporary error ("retry") or a claim left by a
+    // crashed run (older than CLAIM_STALE_MS) is tried again, up to MAX_INBOUND_ATTEMPTS times.
+    ...(
+      await q<{ ext_id: string }>(
+        `SELECT ext_id FROM inbound_seen WHERE ext_id = ANY($1::text[])
+           AND NOT ((outcome = 'retry' OR (outcome = 'claimed' AND seen_at < $2)) AND attempts < $3)`,
+        [ids, Date.now() - CLAIM_STALE_MS, MAX_INBOUND_ATTEMPTS],
+      )
+    ).map((r) => r.ext_id),
   ]);
 
   let checked = 0;
@@ -354,9 +374,13 @@ export async function pollInbox(): Promise<{ checked: number; processed: number 
   // Oldest first, so a guest's later message wins.
   for (const ref of [...recent].reverse()) {
     if (!owners.has(ref.threadId) || skip.has(ref.id)) continue;
-    const claimed = await q(
-      `INSERT INTO inbound_seen (ext_id, seen_at, outcome) VALUES ($1,$2,'claimed') ON CONFLICT (ext_id) DO NOTHING RETURNING ext_id`,
-      [ref.id, Date.now()],
+    const claimed = await q<{ ext_id: string; attempts: number }>(
+      `INSERT INTO inbound_seen (ext_id, seen_at, outcome, attempts) VALUES ($1,$2,'claimed',1)
+       ON CONFLICT (ext_id) DO UPDATE SET outcome='claimed', seen_at=$2, attempts=inbound_seen.attempts+1
+         WHERE (inbound_seen.outcome = 'retry' OR (inbound_seen.outcome = 'claimed' AND inbound_seen.seen_at < $3))
+           AND inbound_seen.attempts < $4
+       RETURNING ext_id, attempts`,
+      [ref.id, Date.now(), Date.now() - CLAIM_STALE_MS, MAX_INBOUND_ATTEMPTS],
     );
     if (!claimed.length) continue;
     checked++;
@@ -381,11 +405,14 @@ export async function pollInbox(): Promise<{ checked: number; processed: number 
       else if (msg.auto) outcome = "ignored: automatic reply";
       else if (!msg.text) outcome = "ignored: no new text";
       else {
-        await processReply(owner.event_id, owner.guest_id, msg.text);
+        await processReply(owner.event_id, owner.guest_id, msg.text, { receivedAt: msg.internalDate });
         processed++;
       }
     } catch (e) {
-      outcome = "error: " + (e instanceof Error ? e.message : String(e)).slice(0, 200);
+      // A reply the agent rejects (e.g. the event was deleted) is final. Anything else, such as a
+      // Gmail or database error, is retried on a later poll so the guest's answer is not lost.
+      const msg = (e instanceof Error ? e.message : String(e)).slice(0, 200);
+      outcome = e instanceof ReplyError || claimed[0].attempts >= MAX_INBOUND_ATTEMPTS ? "error: " + msg : "retry";
       console.error("inbox reply failed", ref.id, e);
     }
     await q(`UPDATE inbound_seen SET outcome=$2, event_id=$3, guest_id=$4 WHERE ext_id=$1`, [ref.id, outcome, owner?.event_id ?? null, owner?.guest_id ?? null]);
@@ -399,10 +426,26 @@ export async function pollInbox(): Promise<{ checked: number; processed: number 
 
 export async function tick(opts: { flush?: boolean } = {}) {
   // Replies first, so a reply that arrived before the deadline is counted before the window closes.
-  const inbox = await pollInbox().catch((e) => {
-    console.error("inbox poll failed", e);
-    return { checked: 0, processed: 0, error: e instanceof Error ? e.message : String(e) };
-  });
+  const inbox: { checked: number; processed: number; error?: string } = { checked: 0, processed: 0 };
+  const poll = async (force: boolean) => {
+    try {
+      const r = await pollInbox({ force });
+      inbox.checked += r.checked;
+      inbox.processed += r.processed;
+    } catch (e) {
+      console.error("inbox poll failed", e);
+      inbox.error = e instanceof Error ? e.message : String(e);
+    }
+  };
+  await poll(false);
+  // Before anything irreversible (a reminder, closing the window) read the inbox once more, so a
+  // reply that is already in the mailbox is counted first. Once per tick.
+  let freshened = false;
+  const freshen = async () => {
+    if (freshened) return;
+    freshened = true;
+    await poll(true);
+  };
   const now = Date.now();
   const events = await q<EventRow>(`SELECT * FROM events WHERE status='running'`);
   let reminders = 0;
@@ -410,6 +453,7 @@ export async function tick(opts: { flush?: boolean } = {}) {
   for (const ev of events) {
     try {
       if (now >= ev.close_at) {
+        await freshen();
         if (await closeEvent(ev.event_id)) closed++;
         continue;
       }
@@ -420,6 +464,7 @@ export async function tick(opts: { flush?: boolean } = {}) {
           ev.gap_min, ev.close_at, now,
         );
         if (due) {
+          await freshen();
           const dueAt = (g.last_chase_at ?? ev.started_at) + ev.gap_min * 60_000;
           const claimed = await q(
             `UPDATE guests SET reminders_sent=reminders_sent+1, last_chase_at=$4,

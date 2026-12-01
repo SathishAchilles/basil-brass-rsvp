@@ -1,5 +1,6 @@
 import { normalizeReading } from "./core/reply";
 import { fallbackCategories } from "./core/dietary";
+import { fallbackRead } from "./core/fallbackReader";
 import type { ReplyReading } from "./core/types";
 
 // Gemini (Google) reads every reply, groups dietary answers and drafts the clarification email.
@@ -78,19 +79,16 @@ Output only the JSON object.`;
 
 /** Heuristic fallback if the API is unreachable, so the app never stalls. */
 function heuristicReading(text: string): ReplyReading {
-  const t = text.toLowerCase();
-  let status: ReplyReading["status"] = "unclear";
-  if (/\b(stop|unsubscribe|leave me alone|do not email|don't email|remove me)\b/.test(t)) status = "stop_contact";
-  else if (/\b(can't|cannot|won't be|unable|decline|not coming|not attend|sorry)\b/.test(t) || /^\s*no\b/.test(t)) status = "no";
-  else if (/\b(maybe|might|not sure|depends|try)\b/.test(t)) status = "maybe";
-  else if (/\b(yes|yep|yeah|count me in|will be there|attending|coming|confirm)\b/.test(t)) status = "yes";
-  const m = t.match(/\+\s*(\d+)|(\d+)\s*(guests?|people|plus)/);
+  const f = fallbackRead(text);
+  const sizeUnknown = f.status === "yes" && f.plus_ones === null;
   return normalizeReading({
-    status,
-    plus_ones: status === "yes" ? (m ? Number(m[1] ?? m[2]) : null) : null,
-    plus_one_basis: m ? "stated" : null,
-    needs_host_review: false,
-    reason: "Fallback keyword reader used because Gemini was unavailable; please double-check this reading.",
+    ...f,
+    plus_ones: sizeUnknown ? 0 : f.plus_ones,
+    // A yes with no readable party size ("the whole family") goes to the host rather than a guessed count.
+    needs_host_review: sizeUnknown,
+    reason:
+      "Fallback keyword reader used because Gemini was unavailable; please double-check this reading." +
+      (sizeUnknown ? " The party size could not be read." : ""),
   });
 }
 
