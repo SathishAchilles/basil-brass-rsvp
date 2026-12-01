@@ -117,7 +117,7 @@ export async function resetDbForTests(): Promise<void> {
   if (!usePglite() && !(usePostgres() && dbSchema().endsWith("_test")))
     throw new Error("resetDbForTests only runs with DB_DRIVER=pglite, or DB_DRIVER=postgres with a DB_SCHEMA ending in _test");
   await ensureSchema();
-  await rawQ(`TRUNCATE events, guests, messages, alerts, upload_log RESTART IDENTITY`);
+  await rawQ(`TRUNCATE events, guests, messages, alerts, upload_log, inbound_seen RESTART IDENTITY`);
 }
 
 let schemaReady: Promise<void> | null = null;
@@ -187,6 +187,19 @@ export function ensureSchema(): Promise<void> {
           delivery_note text
         )`,
         `CREATE INDEX IF NOT EXISTS messages_event ON messages (event_id, id)`,
+        // Gmail ids, added after the first deploy: ALTER so existing databases pick them up.
+        `ALTER TABLE messages ADD COLUMN IF NOT EXISTS ext_id text`,
+        `ALTER TABLE messages ADD COLUMN IF NOT EXISTS ext_thread_id text`,
+        `ALTER TABLE messages ADD COLUMN IF NOT EXISTS rfc_id text`,
+        `CREATE INDEX IF NOT EXISTS messages_thread ON messages (ext_thread_id)`,
+        // One row per inbox message the agent has looked at, so a reply is never processed twice.
+        `CREATE TABLE IF NOT EXISTS inbound_seen (
+          ext_id text PRIMARY KEY,
+          seen_at float8 NOT NULL,
+          event_id text,
+          guest_id text,
+          outcome text NOT NULL
+        )`,
         `CREATE TABLE IF NOT EXISTS alerts (
           id serial PRIMARY KEY,
           event_id text NOT NULL,
@@ -213,7 +226,7 @@ export function ensureSchema(): Promise<void> {
       ];
       if (usePostgres()) {
         // Row-level security on, no policies: only the server's own role reaches these tables.
-        for (const t of ["events", "guests", "messages", "alerts", "upload_log"]) stmts.push(`ALTER TABLE ${t} ENABLE ROW LEVEL SECURITY`);
+        for (const t of ["events", "guests", "messages", "alerts", "upload_log", "inbound_seen"]) stmts.push(`ALTER TABLE ${t} ENABLE ROW LEVEL SECURITY`);
       }
       for (const s of stmts) await rawQ(s);
     })().catch((e) => {
@@ -284,6 +297,9 @@ export interface MessageRow {
   reading: unknown;
   delivery: string;
   delivery_note: string | null;
+  ext_id?: string | null;
+  ext_thread_id?: string | null;
+  rfc_id?: string | null;
 }
 
 export interface AlertRow {

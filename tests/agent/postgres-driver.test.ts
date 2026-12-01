@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeAll, afterAll, vi } from "vitest";
 import { makeXlsx } from "../helpers";
 import { installFakeGemini } from "../support/fakeFetch";
+import { FakeGmail, useFakeGmailEnv, clearGmailEnv } from "../support/fakeGmail";
 
 // Runs only when TEST_PG_URL points at a real Postgres (e.g. Supabase's transaction pooler).
 // Everything happens in the throwaway schema basil_brass_test, which is dropped afterwards.
@@ -79,5 +80,32 @@ describe.skipIf(!url)("Postgres driver against a real database", () => {
     expect(ev[0].d).toBe("object");
     const log = await db.q<{ t: string }>(`SELECT jsonb_typeof(errors) AS t FROM upload_log`);
     expect(log.every((l) => l.t === "array")).toBe(true);
+  }, 120_000);
+
+  it("Gmail driver: the new columns exist on an upgraded database, mail is sent and an emailed reply is read once", async () => {
+    const gmail = new FakeGmail();
+    installFakeGemini(gmail.handler);
+    useFakeGmailEnv();
+    try {
+      const buf = await makeXlsx({
+        guests: [["guest_id", "name", "email", "vip"], ["G001", "Asha Rao", "asha@example.com", "No"]],
+        event: [["event_id", "event_name", "venue_capacity", "host_email", "reminder_gap_minutes", "rsvp_window_minutes"], ["EV-GM", "Gmail Check", 10, "host@example.com", 5, 30]],
+      });
+      expect((await agent.handleUpload(buf, "gm.xlsx")).ok).toBe(true);
+      const email = await import("@/lib/email");
+      // Earlier tests left mail queued; set it aside so only this event is sent.
+      await db.q(`UPDATE messages SET delivery='not_delivered' WHERE event_id <> 'EV-GM' AND delivery='queued'`);
+      await email.flushOutbox(20_000);
+      const [out] = await db.q<{ ext_thread_id: string; rfc_id: string; delivery: string; delivery_note: string }>(`SELECT ext_thread_id, rfc_id, delivery, delivery_note FROM messages WHERE event_id='EV-GM' AND direction='out'`);
+      expect(out).toMatchObject({ delivery: "sent" });
+      expect(out.ext_thread_id).toBeTruthy();
+      gmail.reply({ to: gmail.sentFor("G001")[0], from: "me@gmail.test", text: "Yes, just me." });
+      expect(await agent.pollInbox()).toEqual({ checked: 1, processed: 1 });
+      expect(await agent.pollInbox()).toEqual({ checked: 0, processed: 0 });
+      const [g] = await db.q<{ answer: string }>(`SELECT answer FROM guests WHERE event_id='EV-GM'`);
+      expect(g.answer).toBe("yes");
+    } finally {
+      clearGmailEnv();
+    }
   }, 120_000);
 });

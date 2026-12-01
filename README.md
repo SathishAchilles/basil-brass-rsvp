@@ -44,8 +44,22 @@ Tables are created automatically on first request. No migration step.
 | `RESEND_API_KEY` | Resend API key |
 | `RESEND_FROM` | optional, default `Basil & Brass <onboarding@resend.dev>` |
 | `MOCK_RECIPIENT` | your own email: **every** email is delivered here, with `Intended recipient:` in the body header and stored in the database |
+| `MAIL_DRIVER` | `gmail` or `resend`. Unset: Resend when `RESEND_API_KEY` is set, otherwise mail is stored only |
+| `MAIL_LIVE` | `1` sends to the real guest and host addresses. Anything else redirects every email (see `MOCK_RECIPIENT`) |
+| `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GMAIL_REFRESH_TOKEN` | Gmail API credentials, used only when `MAIL_DRIVER=gmail` |
+| `GMAIL_POLL_SECONDS` | optional, default `60`: how often a tick checks the inbox for replies |
 
-Without `RESEND_API_KEY` the app still works end to end: mail is stored and shown in Mail threads, just not delivered.
+Without a mail driver the app still works end to end: mail is stored and shown in Mail threads, just not delivered.
+
+### Sending through Gmail
+
+With `MAIL_DRIVER=gmail` the agent sends as your Google account (no domain needed) and reads guests' replies from its inbox.
+
+1. In Google Cloud: enable the Gmail API; on the consent screen choose External and **Publish app** (in "Testing" the refresh token expires after 7 days); add the scopes `gmail.send` and `gmail.readonly`; create a Web OAuth client with redirect `https://developers.google.com/oauthplayground`.
+2. In the OAuth Playground, tick "Use your own OAuth credentials", authorize the two scopes and exchange the code for a refresh token.
+3. Set the three Google variables and `MAIL_DRIVER=gmail`. Until you also set `MAIL_LIVE=1`, every email goes to your own inbox with `Intended recipient:` on top, and you can answer it there as the guest.
+
+Replies: each tick (at most once per `GMAIL_POLL_SECONDS`) lists the last three days of the inbox (ids only), opens only messages on threads the agent started, matches them to the guest by `In-Reply-To` (or by the thread, when only one guest is on it), strips the quoted history and runs the usual reply handling. Every inbox message is recorded in `inbound_seen`, so a reply is never counted twice. Out-of-office replies are ignored, and with `MAIL_LIVE=1` only a reply from the guest's own address counts. Personal Gmail sends about 500 emails a day.
 
 ## How timing works (important for Vercel)
 

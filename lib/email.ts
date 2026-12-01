@@ -1,5 +1,6 @@
 import { Resend } from "resend";
 import { q, type MessageRow } from "./db";
+import { gmailAccount, gmailConfigured, gmailSend, storedMessageId } from "./gmail";
 
 export interface OutMail {
   event_id: string;
@@ -28,9 +29,73 @@ export function mockRecipient(): string | null {
 }
 
 /**
- * Deliver queued mail via Resend. In mock mode every email goes to
- * MOCK_RECIPIENT with the intended recipient in a body header.
- * Throttled to stay under Resend's 2 requests/second limit.
+ * Which service delivers mail. MAIL_DRIVER=gmail must be set explicitly: having Google
+ * credentials in .env.local is not enough, so a dev or test server never sends by accident.
+ * Without MAIL_DRIVER, Resend is used when RESEND_API_KEY is set (the original setup).
+ */
+export function mailDriver(): "gmail" | "resend" | "none" {
+  const d = (process.env.MAIL_DRIVER || "").toLowerCase();
+  if (d === "gmail") return gmailConfigured() ? "gmail" : "none";
+  if (d === "resend" || (!d && process.env.RESEND_API_KEY)) return process.env.RESEND_API_KEY ? "resend" : "none";
+  return "none";
+}
+
+/** MAIL_LIVE=1 sends to the real guest and host addresses; otherwise everything is redirected. */
+export const mailLive = () => process.env.MAIL_LIVE === "1";
+
+function mockHeader(m: MessageRow) {
+  return `[MOCK MODE] Intended recipient: ${m.to_addr}\n[Event ${m.event_id}${m.guest_id ? " | guest " + m.guest_id : " | host"} | ${m.kind}]\n------------------------------\n\n`;
+}
+
+/** Where this message actually goes, or why it is not sent. */
+async function recipientFor(m: MessageRow, driver: "gmail" | "resend"): Promise<{ to: string; mock: boolean } | { skip: string }> {
+  if (mailLive()) return m.to_addr ? { to: m.to_addr, mock: false } : { skip: "no recipient address" };
+  const mock = mockRecipient() ?? (driver === "gmail" ? await gmailAccount() : null);
+  return mock ? { to: mock, mock: true } : { skip: "MOCK_RECIPIENT not set; stored in thread only" };
+}
+
+async function sendViaGmail(m: MessageRow, to: string, mock: boolean): Promise<string> {
+  // Thread follow-ups (reminders, clarifications) onto the earlier mail to the same guest.
+  const prev = m.guest_id
+    ? (
+        await q<MessageRow>(
+          `SELECT * FROM messages WHERE event_id=$1 AND guest_id=$2 AND direction='out' AND ext_thread_id IS NOT NULL AND id < $3 ORDER BY id DESC LIMIT 1`,
+          [m.event_id, m.guest_id, m.id],
+        )
+      )[0]
+    : undefined;
+  const rfcId = `<bb-${m.event_id}-${m.id}-${Date.now().toString(36)}@basil-brass.rsvp>`;
+  const sent = await gmailSend({
+    to,
+    subject: m.subject,
+    text: (mock ? mockHeader(m) : "") + m.body,
+    fromName: "Basil & Brass",
+    messageId: rfcId,
+    inReplyTo: prev?.rfc_id ?? null,
+    // Gmail only files a message into a thread when the subject matches.
+    threadId: prev && prev.subject === m.subject ? prev.ext_thread_id : null,
+  });
+  const stored = await storedMessageId(sent.id).catch(() => null);
+  await q(`UPDATE messages SET ext_id=$2, ext_thread_id=$3, rfc_id=$4 WHERE id=$1`, [m.id, sent.id, sent.threadId, stored ?? rfcId]);
+  return `delivered to ${to}${mock ? " (mock)" : ""} via Gmail`;
+}
+
+async function sendViaResend(m: MessageRow, to: string, mock: boolean): Promise<string> {
+  resend ??= new Resend(process.env.RESEND_API_KEY!);
+  const { error } = await resend.emails.send({
+    from: process.env.RESEND_FROM || "Basil & Brass <onboarding@resend.dev>",
+    to: [to],
+    subject: m.subject,
+    text: (mock ? mockHeader(m) : "") + m.body,
+  });
+  if (error) throw new Error(error.message);
+  return `delivered to ${to}${mock ? " (mock)" : ""}`;
+}
+
+/**
+ * Deliver queued mail through the configured driver (see mailDriver). Unless MAIL_LIVE=1,
+ * every email goes to MOCK_RECIPIENT (Gmail: the signed-in account) with the intended
+ * recipient in a body header. Throttled to stay under the providers' per-second limits.
  */
 export async function flushOutbox(budgetMs = 45_000): Promise<{ sent: number; failed: number; left: number }> {
   const deadline = Date.now() + budgetMs;
@@ -51,26 +116,19 @@ export async function flushOutbox(budgetMs = 45_000): Promise<{ sent: number; fa
     );
     if (rows.length === 0) break;
     const m = rows[0];
-    const key = process.env.RESEND_API_KEY;
-    const mock = mockRecipient();
-    if (!key || !mock) {
-      await q(`UPDATE messages SET delivery='not_delivered', delivery_note=$2 WHERE id=$1`, [
-        m.id,
-        !key ? "RESEND_API_KEY not set; stored in thread only" : "MOCK_RECIPIENT not set; stored in thread only",
-      ]);
+    const driver = mailDriver();
+    if (driver === "none") {
+      await q(`UPDATE messages SET delivery='not_delivered', delivery_note=$2 WHERE id=$1`, [m.id, "no mail service configured; stored in thread only"]);
       continue;
     }
     try {
-      resend ??= new Resend(key);
-      const header = `[MOCK MODE] Intended recipient: ${m.to_addr}\n[Event ${m.event_id}${m.guest_id ? " | guest " + m.guest_id : " | host"} | ${m.kind}]\n------------------------------\n\n`;
-      const { error } = await resend.emails.send({
-        from: process.env.RESEND_FROM || "Basil & Brass <onboarding@resend.dev>",
-        to: [mock],
-        subject: m.subject,
-        text: header + m.body,
-      });
-      if (error) throw new Error(error.message);
-      await q(`UPDATE messages SET delivery='sent', delivery_note=$2 WHERE id=$1`, [m.id, `delivered to ${mock} (mock)`]);
+      const r = await recipientFor(m, driver);
+      if ("skip" in r) {
+        await q(`UPDATE messages SET delivery='not_delivered', delivery_note=$2 WHERE id=$1`, [m.id, r.skip]);
+        continue;
+      }
+      const note = driver === "gmail" ? await sendViaGmail(m, r.to, r.mock) : await sendViaResend(m, r.to, r.mock);
+      await q(`UPDATE messages SET delivery='sent', delivery_note=$2 WHERE id=$1`, [m.id, note]);
       sent++;
     } catch (e) {
       failed++;

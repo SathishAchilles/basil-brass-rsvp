@@ -1,5 +1,6 @@
 import { q, type AlertRow, type EventRow, type GuestDb, type MessageRow } from "./db";
-import { enqueue, flushOutbox } from "./email";
+import { enqueue, flushOutbox, mailDriver, mailLive } from "./email";
+import { getInboxMessage, listRecentInbox } from "./gmail";
 import { readReply, groupDietary, draftClarification } from "./ai";
 import { parseAndValidate } from "./core/readWorkbook";
 import { computeSeating, vipSeatDemand } from "./core/seating";
@@ -311,10 +312,97 @@ async function checkVipOverCapacity(ev: EventRow) {
 }
 
 // ---------------------------------------------------------------------------
+// inbox: guests' email replies (Gmail driver only)
+// ---------------------------------------------------------------------------
+
+let lastPoll = 0;
+export function resetInboxPollForTests() {
+  lastPoll = 0;
+}
+
+/**
+ * Read new replies from the Gmail inbox and feed them to processReply.
+ * Only messages on threads the agent started are opened; the rest of the inbox is never read.
+ * Each inbox message is claimed once in inbound_seen, so polling again never double-counts.
+ */
+export async function pollInbox(): Promise<{ checked: number; processed: number }> {
+  if (mailDriver() !== "gmail") return { checked: 0, processed: 0 };
+  const every = Number(process.env.GMAIL_POLL_SECONDS ?? 60) * 1000;
+  if (Date.now() - lastPoll < every) return { checked: 0, processed: 0 };
+  lastPoll = Date.now();
+
+  const recent = await listRecentInbox();
+  if (!recent.length) return { checked: 0, processed: 0 };
+  const ids = recent.map((r) => r.id);
+  // Guest threads the agent started. Gmail can group same-subject mail into one thread,
+  // so a thread may belong to several guests; In-Reply-To decides in that case.
+  const ours = await q<{ ext_thread_id: string; event_id: string; guest_id: string }>(
+    `SELECT DISTINCT ext_thread_id, event_id, guest_id FROM messages
+      WHERE direction='out' AND guest_id IS NOT NULL AND ext_thread_id = ANY($1::text[])`,
+    [[...new Set(recent.map((r) => r.threadId))]],
+  );
+  if (!ours.length) return { checked: 0, processed: 0 };
+  const owners = new Map<string, { event_id: string; guest_id: string }[]>();
+  for (const o of ours) owners.set(o.ext_thread_id, [...(owners.get(o.ext_thread_id) ?? []), o]);
+  const skip = new Set([
+    ...(await q<{ ext_id: string }>(`SELECT ext_id FROM messages WHERE ext_id = ANY($1::text[])`, [ids])).map((r) => r.ext_id), // our own sent mail
+    ...(await q<{ ext_id: string }>(`SELECT ext_id FROM inbound_seen WHERE ext_id = ANY($1::text[])`, [ids])).map((r) => r.ext_id),
+  ]);
+
+  let checked = 0;
+  let processed = 0;
+  // Oldest first, so a guest's later message wins.
+  for (const ref of [...recent].reverse()) {
+    if (!owners.has(ref.threadId) || skip.has(ref.id)) continue;
+    const claimed = await q(
+      `INSERT INTO inbound_seen (ext_id, seen_at, outcome) VALUES ($1,$2,'claimed') ON CONFLICT (ext_id) DO NOTHING RETURNING ext_id`,
+      [ref.id, Date.now()],
+    );
+    if (!claimed.length) continue;
+    checked++;
+    let outcome = "processed";
+    let owner: { event_id: string; guest_id: string } | undefined;
+    try {
+      const msg = await getInboxMessage(ref.id);
+      const byHeader = msg.inReplyTo.length
+        ? await q<{ event_id: string; guest_id: string }>(
+            `SELECT event_id, guest_id FROM messages WHERE direction='out' AND guest_id IS NOT NULL AND rfc_id = ANY($1::text[]) ORDER BY id DESC LIMIT 1`,
+            [msg.inReplyTo],
+          )
+        : [];
+      const onThread = owners.get(ref.threadId)!;
+      owner = byHeader[0] ?? (onThread.length === 1 ? onThread[0] : undefined);
+      const ev = owner ? await getEvent(owner.event_id) : null;
+      const guest = owner ? await getGuest(owner.event_id, owner.guest_id) : null;
+      if (!owner) outcome = "ignored: thread is shared by several guests and the reply names none";
+      else if (!ev || !guest) outcome = "ignored: guest no longer exists";
+      else if (msg.internalDate < ev.started_at) outcome = "ignored: older than the event";
+      else if (mailLive() && msg.from !== guest.email.toLowerCase()) outcome = `ignored: sent by ${msg.from}, not the guest`;
+      else if (msg.auto) outcome = "ignored: automatic reply";
+      else if (!msg.text) outcome = "ignored: no new text";
+      else {
+        await processReply(owner.event_id, owner.guest_id, msg.text);
+        processed++;
+      }
+    } catch (e) {
+      outcome = "error: " + (e instanceof Error ? e.message : String(e)).slice(0, 200);
+      console.error("inbox reply failed", ref.id, e);
+    }
+    await q(`UPDATE inbound_seen SET outcome=$2, event_id=$3, guest_id=$4 WHERE ext_id=$1`, [ref.id, outcome, owner?.event_id ?? null, owner?.guest_id ?? null]);
+  }
+  return { checked, processed };
+}
+
+// ---------------------------------------------------------------------------
 // tick: reminders, VIP heads-up, window close, outbox
 // ---------------------------------------------------------------------------
 
 export async function tick(opts: { flush?: boolean } = {}) {
+  // Replies first, so a reply that arrived before the deadline is counted before the window closes.
+  const inbox = await pollInbox().catch((e) => {
+    console.error("inbox poll failed", e);
+    return { checked: 0, processed: 0, error: e instanceof Error ? e.message : String(e) };
+  });
   const now = Date.now();
   const events = await q<EventRow>(`SELECT * FROM events WHERE status='running'`);
   let reminders = 0;
@@ -360,7 +448,7 @@ export async function tick(opts: { flush?: boolean } = {}) {
     }
   }
   const flush = opts.flush === false ? null : await flushOutbox(40_000);
-  return { events: events.length, reminders, closed, flush };
+  return { events: events.length, reminders, closed, inbox, flush };
 }
 
 // ---------------------------------------------------------------------------
