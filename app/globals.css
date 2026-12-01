@@ -219,7 +219,7 @@ td { padding: 8px; border-bottom: 1px solid rgba(20, 35, 26, 0.07); vertical-ali
 td.id { font-weight: 650; }
 tr.flag td { background: rgba(214, 170, 78, 0.14); }
 
-/* Mail threads */
+/* Mail (thread list and conversation) */
 .inbox { display: grid; grid-template-columns: 340px 1fr; gap: 16px; align-items: start; }
 .glist { border-radius: var(--r-lg); padding: 10px; display: flex; flex-direction: column; gap: 2px; max-height: calc(100vh - 170px); overflow: auto; }
 .glist button {

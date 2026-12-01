@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import {
   beforeEachAgent, afterEachAgent, upload, roster, eventRow, reply, advanceStepwise, finalBody, parseLines, parseTotal,
-  mailTo, HOST,
+  mailTo, HOST, closeEvent, outbox,
 } from "../support/agentHarness";
 
 // Case: "If a VIP hasn't replied by the time the window closes, that is the host's call: the VIP
@@ -47,5 +47,23 @@ describe("R08 silent VIP escalation", () => {
     await reply("EV-01", "G002", "Can't make it, sorry.");
     await advanceStepwise(31);
     expect((await mailTo("EV-01", HOST)).filter((m) => m.subject.includes("ESCALATION"))).toHaveLength(0);
+  });
+});
+
+describe("host emails point at the dashboard as it is", () => {
+  beforeEach(beforeEachAgent);
+  afterEach(afterEachAgent);
+
+  it("[R08] the escalation and decision emails name Needs attention, not a tab that no longer exists", async () => {
+    await upload({ guests: roster(2, [1]), event: eventRow({ window: 10, gap: 5 }) });
+    await reply("EV-01", "G002", "Yes, 6 of us plus 5 cousins."); // over 4: a host decision email
+    await closeEvent("EV-01");
+    const host = (await outbox("EV-01")).filter((m) => m.guest_id === null);
+    const decision = host.filter((m) => /ESCALATION|decision/i.test(m.subject));
+    expect(decision.length).toBeGreaterThanOrEqual(2);
+    for (const m of decision) {
+      expect(m.body).toContain("Needs attention");
+      expect(m.body).not.toMatch(/Host alerts tab/);
+    }
   });
 });

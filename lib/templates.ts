@@ -151,7 +151,7 @@ ${
     : "This VIP is still unclear after our clarification email. They are NOT counted in the headcount."
 }
 ${detail ? "\nDetail: " + detail + "\n" : ""}
-Please decide: Accept (seat them), Decline, or Hold. Use the Host alerts tab on the dashboard.`,
+Please decide: Accept (seat them), Decline, or Hold. Open "Needs attention" on the dashboard, or the event's page.`,
   };
 }
 
@@ -162,7 +162,7 @@ export function hostDecision(ev: Ev, title: string, detail: string) {
 
 ${detail}
 
-Open the Host alerts tab on the dashboard to Accept, Decline or Hold.`,
+Open "Needs attention" on the dashboard, or the event's page, to Accept, Decline or Hold.`,
   };
 }
 

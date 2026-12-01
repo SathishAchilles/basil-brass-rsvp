@@ -15,3 +15,5 @@ AGENTS.md
 .next-e2e-gmail
 .next-gmail
 .env*
+.next-demo
+demo/
