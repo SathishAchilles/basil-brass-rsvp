@@ -1,5 +1,5 @@
 import { test, expect, type Page } from "@playwright/test";
-import { advance, deleteEvent, eventFile, geminiDown, openHeadcount, openTab, openThread, replyInThread, seedEvent, threadKinds } from "./helpers";
+import { advance, deleteEvent, eventFile, geminiDown, gotoNew, openHeadcount, openThread, replyInThread, seedEvent, threadKinds } from "./helpers";
 
 // Every rubric clause proven through the browser: set-up may use the API, but each assertion is on
 // what the host sees (Mail threads, Host inbox, Headcount, the attention sidebar, the upload screen).
@@ -44,16 +44,17 @@ test.describe("R03 reminders", () => {
     await openThread(page, "EV-R03B", "G001");
     expect(await threadKinds(page)).toEqual(["invitation", "reminder 1"]);
     await openHeadcount(page, "EV-R03B");
-    await expect(page.locator(".stagehead .when")).toContainText("Closed");
+    await expect(page.locator(".evheader .when")).toContainText("Closed");
+    await expect(page.getByRole("listitem").filter({ hasText: "Reminder 2" })).toContainText("Would land after the close: not sent");
   });
 
   test("[R03] the RSVP window must be within two hours: 121 minutes is rejected on screen, 120 is accepted", async ({ page, request }) => {
     await deleteEvent(request, "EV-R03C");
-    await page.goto("/");
+    await gotoNew(page);
     await page.setInputFiles("input[type=file]", await eventFile({ id: "EV-R03C", name: "Long Window", capacity: 10, guests: 1, window: 121 }));
     await expect(page.getByText("This file was rejected. Nothing was sent to guests.")).toBeVisible();
     await expect(page.getByText(/rsvp_window_minutes/).first()).toBeVisible();
-    await page.goto("/");
+    await gotoNew(page);
     await page.setInputFiles("input[type=file]", await eventFile({ id: "EV-R03C", name: "Long Window", capacity: 10, guests: 1, window: 120 }));
     await expect(page.getByText("Started EV-R03C.")).toBeVisible();
   });
@@ -179,8 +180,8 @@ test.describe("R12 robustness", () => {
     await advance(request, "EV-R12", 1);
     await finalBody(page, "EV-R12"); // exactly one
     await expect(page.locator(".msg .subj").filter({ hasText: "[EV-R12] ESCALATION [G004]" })).toHaveCount(1);
-    await openTab(page, "Host alerts");
-    // Host alerts lists every event; count only this one.
-    await expect(page.locator("main").getByText("EV-R12 · ESCALATION: VIP Dev Kapoor (G004) did not reply")).toHaveCount(1);
+    // Exactly one escalation for the host to act on, beside the event.
+    await openHeadcount(page, "EV-R12");
+    await expect(page.locator(".attention .att-item").filter({ hasText: "ESCALATION: VIP Dev Kapoor (G004) did not reply" })).toHaveCount(1);
   });
 });

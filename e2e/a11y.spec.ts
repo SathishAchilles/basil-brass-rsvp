@@ -1,6 +1,6 @@
 import { test, expect, type Page } from "@playwright/test";
 import AxeBuilder from "@axe-core/playwright";
-import { advance, openHeadcount, openTab, reply, seedEvent } from "./helpers";
+import { advance, gotoNew, openEvent, openHeadcount, reply, seedEvent } from "./helpers";
 
 // WCAG 2.2 AA scan of every screen and its main states.
 test.describe.configure({ mode: "serial" });
@@ -24,21 +24,20 @@ test.describe("accessibility (WCAG 2.2 AA)", () => {
     await reply(request, "EV-AXH", "G002", "Yes, bringing 2 friends.");
   });
 
-  test("Upload tab, including a rejected file", async ({ page }) => {
-    await page.goto("/");
+  test("New event page, including a rejected file", async ({ page }) => {
+    await gotoNew(page);
     await scan(page, "upload");
     await page.setInputFiles("input[type=file]", "public/samples/bad_many_errors.xlsx");
     await expect(page.locator(".errbox")).toBeVisible();
     await scan(page, "upload rejected");
   });
 
-  for (const t of ["Events", "Guests", "Mail threads", "Host alerts", "Errors"]) {
-    test(`${t} tab`, async ({ page }) => {
-      await page.goto("/");
-      await openTab(page, t);
-      if (t !== "Events" && t !== "Errors") await page.locator("#event-pick").selectOption("EV-AX");
+  for (const [label, hash] of [["Events", "#/"], ["Needs attention", "#/attention"], ["Uploads", "#/uploads"], ["Event: Guests", "#/event/EV-AX/guests"], ["Event: Mail", "#/event/EV-AX/mail"], ["Event: Final headcount", "#/event/EV-AX/final"]] as const) {
+    test(`${label} page`, async ({ page }) => {
+      await page.goto("/" + hash);
+      await expect(page.locator("h1.pagetitle")).toBeVisible();
       await page.waitForTimeout(300);
-      await scan(page, t);
+      await scan(page, label);
     });
   }
 
@@ -49,8 +48,7 @@ test.describe("accessibility (WCAG 2.2 AA)", () => {
     await expect(page.getByRole("button", { name: "Send reply as guest" })).toBeVisible();
     await scan(page, "headcount thread");
     await page.keyboard.press("Escape");
-    await page.locator("#event-pick").selectOption("EV-AXH");
-    await expect(page.locator(".stagehead small")).toHaveText("EV-AXH");
+    await openEvent(page, "EV-AXH");
     await scan(page, "headcount hall");
     await advance(request, "EV-AX", 31);
     await openHeadcount(page, "EV-AX");

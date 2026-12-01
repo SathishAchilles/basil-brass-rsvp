@@ -10,7 +10,7 @@ test.describe("backend scheduler", () => {
       if (new URL(r.url()).pathname === "/api/tick") ticks.push(r.method());
     });
     await page.goto("/");
-    await expect(page.locator("nav.tabs")).toBeVisible();
+    await expect(page.getByRole("navigation", { name: "Main" })).toBeVisible();
     await page.waitForTimeout(16_000); // the old page called it at once and every 15 s
     expect(ticks).toEqual([]);
   });

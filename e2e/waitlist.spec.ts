@@ -1,10 +1,10 @@
 import { test, expect } from "@playwright/test";
-import { advance, reply, deleteEvent, openTab, sample } from "./helpers";
+import { advance, reply, deleteEvent, gotoNew, openSection, openThread, sample } from "./helpers";
 
 // sample_waitlist_demo.xlsx: EV-02, 8 guests, VIP G002 (Bhavna Shah), capacity 6, window 10.
 test("[R07] a party that does not fit is waitlisted and told so in its thread", async ({ page, request }) => {
   await deleteEvent(request, "EV-02");
-  await page.goto("/");
+  await gotoNew(page);
   await page.setInputFiles("input[type=file]", sample("sample_waitlist_demo.xlsx"));
   await expect(page.getByText("Started EV-02.")).toBeVisible();
 
@@ -14,15 +14,12 @@ test("[R07] a party that does not fit is waitlisted and told so in its thread", 
   await advance(request, "EV-02", 11);
 
   await page.reload();
-  await openTab(page, "Headcount");
-  await page.locator("select").selectOption("EV-02");
-  const lines = page.locator("pre.mono");
+  await openSection(page, "Final headcount");
+  const lines = page.locator(".finalview pre.mono");
   await expect(lines).toContainText("G001 | ATTENDING | 4");
   await expect(lines).toContainText("G003 | WAITLISTED | 0");
   await expect(lines).toContainText("G004 | ATTENDING | 1");
 
-  await openTab(page, "Mail threads");
-  await page.locator("select").selectOption("EV-02");
-  await page.getByRole("button", { name: /G003 Charu Nair/ }).click();
+  await openThread(page, "EV-02", "G003");
   await expect(page.getByText("[EV-02] You're on the waitlist")).toBeVisible();
 });

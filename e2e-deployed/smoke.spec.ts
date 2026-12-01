@@ -1,6 +1,6 @@
 import { test, expect } from "@playwright/test";
 import AxeBuilder from "@axe-core/playwright";
-import { eventFile, openTab } from "../e2e/helpers";
+import { eventFile, openEvent, openThread } from "../e2e/helpers";
 
 // End to end against the live deployment, on a throwaway event that is deleted afterwards.
 test.describe.configure({ mode: "serial" });
@@ -14,9 +14,9 @@ test.describe("deployed app", () => {
     await request.delete(`/api/events/${BAD}`);
   });
 
-  test("the dashboard loads with all seven tabs and no accessibility violations", async ({ page }) => {
+  test("the dashboard loads with its navigation and no accessibility violations", async ({ page }) => {
     await page.goto("/");
-    await expect(page.locator("nav.tabs button")).toHaveCount(7);
+    await expect(page.getByRole("navigation", { name: "Main" }).getByRole("link")).toHaveCount(3);
     const r = await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21aa", "wcag22aa"]).analyze();
     expect(r.violations.map((v) => v.id)).toEqual([]);
   });
@@ -36,11 +36,8 @@ test.describe("deployed app", () => {
     for (const m of inv) expect(m.subject.startsWith(`[${EV}]`)).toBe(true);
   });
 
-  test("a guest replies through Mail threads and the reply is read", async ({ page }) => {
-    await page.goto("/");
-    await openTab(page, "Mail threads");
-    await page.locator("#event-pick").selectOption(EV);
-    await page.getByRole("button", { name: /G001 Aarav Mehta/ }).click();
+  test("a guest replies in the event's Mail and the reply is read", async ({ page }) => {
+    await openThread(page, EV, "G001");
     await page.getByRole("textbox").fill("Yes, I will come, +1");
     await page.getByRole("button", { name: "Send reply as guest" }).click();
     await expect(page.locator(".msg.in").filter({ hasText: "Yes, I will come, +1" })).toBeVisible();
@@ -48,15 +45,11 @@ test.describe("deployed app", () => {
   });
 
   test("the seat map seats the guest and the VIP reply goes to the head of the table", async ({ page }) => {
-    await page.goto("/");
-    await openTab(page, "Mail threads");
-    await page.locator("#event-pick").selectOption(EV);
-    await page.getByRole("button", { name: /G002 Bhavna Shah/ }).click();
+    await openThread(page, EV, "G002");
     await page.getByRole("textbox").fill("Yes, attending");
     await page.getByRole("button", { name: "Send reply as guest" }).click();
     await expect(page.locator(".msg.in").filter({ hasText: "Yes, attending" })).toBeVisible();
-    await openTab(page, "Headcount");
-    await page.locator("#event-pick").selectOption(EV);
+    await openEvent(page, EV);
     await expect(page.locator("svg.map [data-seat]")).toHaveCount(8);
     await expect(page.locator(".count b")).toHaveText("3");
     await expect(page.locator('svg.map [data-seat="1"]')).toHaveAttribute("aria-label", "G002 Bhavna Shah, VIP, seat 1");

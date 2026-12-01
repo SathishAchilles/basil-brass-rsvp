@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  Armchair, Bell, CalendarDays, Crown, Mail, TriangleAlert, Upload as UploadIcon, Users, X,
+  Armchair, Bell, CalendarDays, ChevronRight, Crown, FileSpreadsheet, Mail, Plus, ScrollText, Trash2, Upload as UploadIcon, Users, X,
   type LucideIcon,
 } from "lucide-react";
 import type { buildState } from "@/lib/state";
@@ -14,12 +14,37 @@ type GuestView = EventView["guests"][number];
 type Msg = State["messages"][number];
 type Alert = State["alerts"][number];
 
-const TABS = ["Upload", "Events", "Guests", "Mail threads", "Host alerts", "Headcount", "Errors"] as const;
-type Tab = (typeof TABS)[number];
-const TAB_ICON: Record<Tab, LucideIcon> = {
-  Upload: UploadIcon, Events: CalendarDays, Guests: Users, "Mail threads": Mail,
-  "Host alerts": Bell, Headcount: Armchair, Errors: TriangleAlert,
-};
+// ---------------------------------------------------------------- routes (hash, so back/forward and links work)
+type Section = "seating" | "guests" | "mail" | "final";
+type View =
+  | { k: "events" }
+  | { k: "new" }
+  | { k: "attention" }
+  | { k: "uploads" }
+  | { k: "event"; id: string; s: Section };
+
+const SECTIONS: { s: Section; label: string; icon: LucideIcon }[] = [
+  { s: "seating", label: "Seating", icon: Armchair },
+  { s: "guests", label: "Guests", icon: Users },
+  { s: "mail", label: "Mail", icon: Mail },
+  { s: "final", label: "Final headcount", icon: ScrollText },
+];
+
+function parseHash(h: string): View {
+  const p = h.replace(/^#\/?/, "").split("/").filter(Boolean).map(decodeURIComponent);
+  if (p[0] === "new") return { k: "new" };
+  if (p[0] === "attention") return { k: "attention" };
+  if (p[0] === "uploads") return { k: "uploads" };
+  if (p[0] === "event" && p[1]) {
+    const s = (SECTIONS.find((x) => x.s === p[2])?.s ?? "seating") as Section;
+    return { k: "event", id: p[1], s };
+  }
+  return { k: "events" };
+}
+function hrefOf(v: View): string {
+  if (v.k === "event") return `#/event/${encodeURIComponent(v.id)}/${v.s}`;
+  return v.k === "events" ? "#/" : `#/${v.k}`;
+}
 
 const SAMPLES = [
   ["sample_valid_dinner.xlsx", "Valid: 12 guests, 2 VIPs, capacity 14"],
@@ -59,13 +84,36 @@ async function decideAlert(id: number, decision: string): Promise<string> {
   return j.message ?? "";
 }
 
+const isOpenAlert = (a: Alert) => a.needs_decision && (a.status === "pending" || a.status === "held");
+function vipTest(events: EventView[]) {
+  const keys = new Set(events.flatMap((e) => e.guests.filter((g) => g.vip).map((g) => `${e.event.event_id}|${g.guest_id}`)));
+  return (a: Alert) => a.type === "escalation" || a.type === "vip_over_capacity" || a.type === "vip_silence" || (!!a.guest_id && keys.has(`${a.event_id}|${a.guest_id}`));
+}
+
+/** What a just-uploaded event shows on arrival. */
+type Flash = { eventId: string; guestCount?: number; warnings: string[] };
+
+// ---------------------------------------------------------------- app shell
 export default function Page() {
-  const [tab, setTab] = useState<Tab>("Upload");
+  const [view, setView] = useState<View>({ k: "events" });
   const [state, setState] = useState<State | null>(null);
   const [loadErr, setLoadErr] = useState<string | null>(null);
-  const [eventId, setEventId] = useState<string>("");
   const [skew, setSkew] = useState(0);
   const [, setTickN] = useState(0);
+  const [flash, setFlash] = useState<Flash | null>(null);
+  const [focus, setFocus] = useState<{ guestId: string; n: number } | null>(null);
+
+  useEffect(() => {
+    const read = () => setView(parseHash(window.location.hash));
+    read();
+    window.addEventListener("hashchange", read);
+    return () => window.removeEventListener("hashchange", read);
+  }, []);
+  const go = useCallback((v: View) => {
+    const h = hrefOf(v);
+    if (window.location.hash !== h) window.location.hash = h;
+    else setView(v);
+  }, []);
 
   const refresh = useCallback(async () => {
     try {
@@ -90,73 +138,235 @@ export default function Page() {
   }, [refresh]);
 
   const events = state?.events ?? [];
-  useEffect(() => {
-    if (events.length && !events.find((e) => e.event.event_id === eventId)) setEventId(events[0].event.event_id);
-    if (!events.length && eventId) setEventId("");
-  }, [events, eventId]);
-  const cur = events.find((e) => e.event.event_id === eventId) ?? null;
-  const pendingAlerts = (state?.alerts ?? []).filter((a) => a.needs_decision && (a.status === "pending" || a.status === "held")).length;
+  const alerts = state?.alerts ?? [];
+  const messages = state?.messages ?? [];
   const now = Date.now() + skew;
-  const showPicker = tab !== "Upload" && tab !== "Errors" && tab !== "Events" && events.length > 0;
-  // A sidebar item asks to open one guest on the seat map.
-  const [focus, setFocus] = useState<{ guestId: string; n: number } | null>(null);
+  const openCount = alerts.filter((a) => isOpenAlert(a) && events.some((e) => e.event.event_id === a.event_id)).length;
+  const cur = view.k === "event" ? events.find((e) => e.event.event_id === view.id) ?? null : null;
+
   const openGuest = (evId: string, guestId: string | null) => {
-    setEventId(evId);
-    setTab("Headcount");
+    go({ k: "event", id: evId, s: "seating" });
     if (guestId) setFocus((f) => ({ guestId, n: (f?.n ?? 0) + 1 }));
   };
 
   return (
-    <div className="app">
-      <header className="top">
-        <div className="brand">Basil <span>&amp;</span> Brass<small>RSVP agent</small></div>
-        <nav className="tabs glass" aria-label="Sections">
-          {TABS.map((t) => {
-            const Icon = TAB_ICON[t];
-            return (
-              <button key={t} className={tab === t ? "on" : ""} aria-current={tab === t ? "page" : undefined} onClick={() => setTab(t)}>
-                <Icon size={16} strokeWidth={1.75} aria-hidden />
-                {t}
-                {t === "Host alerts" && pendingAlerts > 0 && <span className="badge">{pendingAlerts}</span>}
-              </button>
-            );
-          })}
-        </nav>
-        <SchedulerStatus s={state?.scheduler ?? null} />
-      </header>
-
-      <div className="layout">
-      <main>
-        {loadErr && <div className="errbox">Could not load data: {loadErr}</div>}
-        {showPicker && (
-          <div className="picker">
-            <label htmlFor="event-pick">Event</label>
-            <select id="event-pick" value={eventId} onChange={(e) => setEventId(e.target.value)}>
-              {events.map((e) => (
-                <option key={e.event.event_id} value={e.event.event_id}>{e.event.event_id} · {e.event.event_name}</option>
-              ))}
-            </select>
-            <span className="note">Mock mail: every email goes to one inbox. The caterer is never emailed.</span>
-          </div>
+    <div className="shell">
+      <Sidebar view={view} events={events} alerts={alerts} openCount={openCount} now={now} scheduler={state?.scheduler ?? null} go={go} />
+      <main className="content">
+        {loadErr && <div className="errbox" role="alert">Could not load data: {loadErr}</div>}
+        {view.k === "events" && <EventsHome events={events} messages={messages} now={now} go={go} loaded={!!state} />}
+        {view.k === "new" && (
+          <NewEvent
+            onDone={refresh}
+            onStarted={(f) => { setFlash(f); go({ k: "event", id: f.eventId, s: "seating" }); }}
+          />
         )}
-        {tab === "Upload" && <UploadTab onDone={refresh} onStarted={setEventId} />}
-        {tab === "Events" && <EventsTab events={events} now={now} onChange={refresh} onOpen={(id) => { setEventId(id); setTab("Headcount"); }} />}
-        {tab === "Guests" && <GuestsTab ev={cur} />}
-        {tab === "Mail threads" && <ThreadsTab ev={cur} messages={state?.messages ?? []} onChange={refresh} />}
-        {tab === "Host alerts" && <AlertsTab alerts={state?.alerts ?? []} events={events} onChange={refresh} />}
-        {tab === "Headcount" && <HeadcountTab ev={cur} now={now} messages={state?.messages ?? []} onChange={refresh} focus={focus} />}
-        {tab === "Errors" && <ErrorsTab uploads={state?.uploads ?? []} messages={state?.messages ?? []} />}
+        {view.k === "attention" && <AttentionPage alerts={alerts} events={events} onChange={refresh} onOpen={openGuest} />}
+        {view.k === "uploads" && <UploadsPage uploads={state?.uploads ?? []} messages={messages} go={go} />}
+        {view.k === "event" && (
+          cur ? (
+            <EventPage
+              key={cur.event.event_id}
+              ev={cur}
+              section={view.s}
+              now={now}
+              messages={messages}
+              alerts={alerts}
+              events={events}
+              flash={flash?.eventId === cur.event.event_id ? flash : null}
+              onDismissFlash={() => setFlash(null)}
+              onChange={refresh}
+              onOpen={openGuest}
+              focus={focus}
+              go={go}
+            />
+          ) : state ? (
+            <section className="glass panel empty">
+              <h1 className="pagetitle">{view.id} was not found</h1>
+              <p>It may have been deleted. <a href={hrefOf({ k: "events" })}>Back to all events</a></p>
+            </section>
+          ) : null
+        )}
       </main>
-      <AttentionBar alerts={state?.alerts ?? []} events={events} onChange={refresh} onOpen={openGuest} />
-      </div>
     </div>
   );
 }
 
-// ---------------------------------------------------------------- Upload
+// ---------------------------------------------------------------- sidebar
+function Sidebar({ view, events, alerts, openCount, now, scheduler, go }: {
+  view: View; events: EventView[]; alerts: Alert[]; openCount: number; now: number; scheduler: State["scheduler"]; go: (v: View) => void;
+}) {
+  const item = (v: View, label: string, Icon: LucideIcon, extra?: React.ReactNode) => {
+    const on = view.k === v.k;
+    return (
+      <a href={hrefOf(v)} className={"navitem" + (on ? " on" : "")} aria-current={on ? "page" : undefined}>
+        <Icon size={17} strokeWidth={1.75} aria-hidden />
+        <span>{label}</span>
+        {extra}
+      </a>
+    );
+  };
+  return (
+    <aside className="sidebar glass" aria-label="Basil & Brass">
+      <a href={hrefOf({ k: "events" })} className="brand">Basil <span>&amp;</span> Brass<small>RSVP agent</small></a>
+      <button className="btn newbtn" onClick={() => go({ k: "new" })}><Plus size={16} strokeWidth={2} aria-hidden />New event</button>
+      <nav className="mainnav" aria-label="Main">
+        {item({ k: "events" }, "Events", CalendarDays)}
+        {item({ k: "attention" }, "Needs attention", Bell, openCount > 0 ? <span className="badge" aria-label={`${openCount} open`}>{openCount}</span> : null)}
+        {item({ k: "uploads" }, "Uploads", FileSpreadsheet)}
+      </nav>
+      {events.length > 0 && (
+        <nav className="evnav" aria-label="Your events">
+          <h2>Your events</h2>
+          {events.map((e) => {
+            const on = view.k === "event" && view.id === e.event.event_id;
+            const open = alerts.filter((a) => a.event_id === e.event.event_id && isOpenAlert(a)).length;
+            const live = e.event.status === "running";
+            return (
+              <a key={e.event.event_id} href={hrefOf({ k: "event", id: e.event.event_id, s: view.k === "event" && on ? view.s : "seating" })}
+                className={"evlink" + (on ? " on" : "")} aria-current={on ? "page" : undefined}>
+                <span className="evname">{e.event.event_name}</span>
+                <span className="evsub">
+                  <i className={"evdot" + (live ? "" : " done")} aria-hidden />
+                  {e.event.event_id} · {live ? `${leftText(e.event.close_at - now)} left` : "Closed"}
+                  {open > 0 && <span className="badge sm" aria-label={`${open} need a decision`}>{open}</span>}
+                </span>
+              </a>
+            );
+          })}
+        </nav>
+      )}
+      <div className="sidefoot">
+        <SchedulerStatus s={scheduler} />
+        <p className="note">Test mail: every email goes to one inbox. The caterer is never emailed.</p>
+      </div>
+    </aside>
+  );
+}
+
+/** A page's own header: title, one line of context, and its actions. */
+function PageHead({ title, sub, children, id }: { title: React.ReactNode; sub?: React.ReactNode; children?: React.ReactNode; id?: string }) {
+  return (
+    <header className="pagehead">
+      <div className="ph-main">
+        <div className="ph-title"><h1 className="pagetitle">{title}</h1>{id && <span className="idchip">{id}</span>}</div>
+        {sub && <p className="ph-sub">{sub}</p>}
+      </div>
+      {children && <div className="ph-actions">{children}</div>}
+    </header>
+  );
+}
+
+// ---------------------------------------------------------------- progress (invites -> reminders -> close -> final)
+type Step = { label: string; at: number | null; detail: string; state: "done" | "now" | "next" | "skip" };
+
+function progressOf(ev: EventView, messages: Msg[], now: number): Step[] {
+  const e = ev.event;
+  const sent = (k: string) => messages.filter((m) => m.event_id === e.event_id && m.kind === k).length;
+  const closed = e.status === "closed";
+  const r1 = e.started_at + e.gap_min * 60_000;
+  const r2 = r1 + e.gap_min * 60_000;
+  const reminder = (n: 1 | 2, at: number): Step => {
+    const c = sent(`reminder_${n}`);
+    if (at >= e.close_at) return { label: `Reminder ${n}`, at: null, detail: "Would land after the close: not sent", state: "skip" };
+    if (c > 0) return { label: `Reminder ${n}`, at, detail: `Sent to ${c} silent guest${c === 1 ? "" : "s"}`, state: "done" };
+    if (now >= at || closed) return { label: `Reminder ${n}`, at, detail: "None sent", state: "done" };
+    return { label: `Reminder ${n}`, at, detail: "Goes to guests who have not replied", state: "next" };
+  };
+  const steps: Step[] = [
+    { label: "Invitations", at: e.started_at, detail: `Sent to ${ev.counts.invited} guests`, state: "done" },
+    reminder(1, r1),
+    reminder(2, r2),
+    { label: "Window closes", at: e.close_at, detail: closed ? "Seats decided in one pass" : `${leftText(e.close_at - now)} left`, state: closed ? "done" : "next" },
+    { label: "Final headcount", at: closed ? e.closed_at : null, detail: closed ? `Emailed to ${e.host_email}` : "Sent to the host at the close", state: closed ? "done" : "next" },
+  ];
+  const first = steps.findIndex((s) => s.state === "next");
+  if (first >= 0) steps[first] = { ...steps[first], state: "now" };
+  return steps;
+}
+
+function Progress({ steps }: { steps: Step[] }) {
+  return (
+    <ol className="progress" aria-label="Progress">
+      {steps.map((s) => (
+        <li key={s.label} className={"step " + s.state} aria-current={s.state === "now" ? "step" : undefined}>
+          <span className="pt" aria-hidden />
+          <span className="pl">{s.label}{s.at ? <time> {clock(s.at)}</time> : null}</span>
+          <span className="pd">{s.state === "now" ? <b>Next · </b> : null}{s.detail}</span>
+        </li>
+      ))}
+    </ol>
+  );
+}
+
+/** One line for an event list: where it is in its run. */
+function stageLine(ev: EventView, messages: Msg[], now: number) {
+  const steps = progressOf(ev, messages, now);
+  const cur = steps.find((s) => s.state === "now");
+  if (!cur) return "Final headcount sent";
+  return cur.at ? `Next: ${cur.label.toLowerCase()} at ${clock(cur.at)}` : `Next: ${cur.label.toLowerCase()}`;
+}
+
+// ---------------------------------------------------------------- events home
+function EventsHome({ events, messages, now, go, loaded }: { events: EventView[]; messages: Msg[]; now: number; go: (v: View) => void; loaded: boolean }) {
+  const live = events.filter((e) => e.event.status === "running");
+  return (
+    <>
+      <PageHead
+        title="Events"
+        sub={events.length ? `${live.length} collecting replies · ${events.length - live.length} closed` : "Upload a guest list to start an event."}
+      >
+        <button className="btn" onClick={() => go({ k: "new" })}><Plus size={15} strokeWidth={2} aria-hidden />New event</button>
+      </PageHead>
+      {loaded && events.length === 0 && (
+        <section className="glass panel firstrun">
+          <h2>Start with one guest list</h2>
+          <p>Upload an Excel file with a <b>Guests</b> sheet and an <b>Event</b> sheet. The agent emails every guest, chases the silent ones twice, reads their replies, and sends the host one Final headcount when the window closes.</p>
+          <div className="row">
+            <button className="btn" onClick={() => go({ k: "new" })}><UploadIcon size={15} strokeWidth={2} aria-hidden />Upload a guest list</button>
+            <span className="muted">or run one of the sample files there.</span>
+          </div>
+        </section>
+      )}
+      {events.length > 0 && (
+        <ul className="evlist" aria-label="All events">
+          {events.map((e) => {
+            const pct = Math.min(100, Math.round((e.seatsUsed / e.event.capacity) * 100));
+            const live = e.event.status === "running";
+            return (
+              <li key={e.event.event_id} className="glass evrow">
+                <a href={hrefOf({ k: "event", id: e.event.event_id, s: "seating" })} className="evrow-link">
+                  <span className="er-name">
+                    <span className="er-title"><b>{e.event.event_name}</b><span className="idchip">{e.event.event_id}</span></span>
+                    <span className="muted">{stageLine(e, messages, now)}</span>
+                  </span>
+                  <span className="er-status">
+                    <span className={"pill " + (live ? "warn" : "ok")}>{live ? "Collecting replies" : "Closed"}</span>
+                    <span className="muted">{live ? `Closes ${clock(e.event.close_at)} · ${leftText(e.event.close_at - now)} left` : `Closed ${fmt(e.event.closed_at)}`}</span>
+                  </span>
+                  <span className="er-seats">
+                    <span><b>{e.seatsUsed}</b> of {e.event.capacity} seats{e.isFinal ? "" : " so far"}</span>
+                    <span className="meter" aria-hidden><span style={{ width: pct + "%" }} /></span>
+                  </span>
+                  <span className="er-replies">
+                    <span><b>{e.counts.replied}</b> of {e.counts.invited} replied</span>
+                    {e.pendingDecisions > 0 && <span className="pill bad">{e.pendingDecisions} to decide</span>}
+                  </span>
+                  <ChevronRight size={18} strokeWidth={1.75} className="er-go" aria-hidden />
+                </a>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </>
+  );
+}
+
+// ---------------------------------------------------------------- new event (upload)
 type UploadRes = { ok: boolean; event_id?: string; errors: string[]; warnings: string[]; hostNotified?: boolean; guestCount?: number };
 
-function UploadTab({ onDone, onStarted }: { onDone: () => Promise<void>; onStarted: (eventId: string) => void }) {
+function NewEvent({ onDone, onStarted }: { onDone: () => Promise<void>; onStarted: (f: Flash) => void }) {
   const [busy, setBusy] = useState(false);
   const [res, setRes] = useState<UploadRes | null>(null);
   const [over, setOver] = useState(false);
@@ -166,18 +376,18 @@ function UploadTab({ onDone, onStarted }: { onDone: () => Promise<void>; onStart
   async function send(file: File) {
     setBusy(true);
     setRes(null);
-    let started: string | null = null;
+    let started: Flash | null = null;
     try {
       const fd = new FormData();
       fd.append("file", file);
       const r = await fetch("/api/upload", { method: "POST", body: fd });
       const j = (await r.json()) as UploadRes;
-      setRes(j);
-      if (j.ok && j.event_id) started = j.event_id;
+      if (j.ok && j.event_id) started = { eventId: j.event_id, guestCount: j.guestCount, warnings: j.warnings };
+      else setRes(j);
     } catch (e) {
       setRes({ ok: false, errors: ["Could not reach the server: " + (e instanceof Error ? e.message : "unknown")], warnings: [] });
     } finally {
-      // Load the new event first, then select it, so the selection is never reset to an older event.
+      // Load the new event first, then open it, so its page never shows "not found".
       await onDone();
       if (started) onStarted(started);
       setBusy(false);
@@ -196,109 +406,151 @@ function UploadTab({ onDone, onStarted }: { onDone: () => Promise<void>; onStart
   }
 
   return (
-    <section className="glass panel upload">
-      <h2>Upload an event file</h2>
-      <p className="muted">Two sheets: <b>Guests</b> (guest_id, name, email, vip) and <b>Event</b> (event_id, event_name, venue_capacity, host_email, reminder_gap_minutes, rsvp_window_minutes of at most 120). If anything is wrong, nothing is sent to guests.</p>
-      <div
-        className={"drop" + (over ? " over" : "")}
-        role="button"
-        tabIndex={0}
-        onClick={() => input.current?.click()}
-        onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); input.current?.click(); } }}
-        onDragOver={(e) => { e.preventDefault(); setOver(true); }}
-        onDragLeave={() => setOver(false)}
-        onDrop={(e) => { e.preventDefault(); setOver(false); const f = e.dataTransfer.files?.[0]; if (f) send(f); }}
-      >
-        <UploadIcon size={22} strokeWidth={1.75} aria-hidden />
-        <span>{busy ? "Checking and starting…" : "Drop the .xlsx here, or click to choose a file"}</span>
-        <input ref={input} type="file" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" hidden
-          onChange={(e) => { const f = e.target.files?.[0]; if (f) send(f); e.target.value = ""; }} />
-      </div>
-      <div className="row">
-        <span className="muted">No file handy? Try a sample:</span>
-        <select aria-label="Sample file" value={pick} disabled={busy} onChange={(e) => setPick(e.target.value)}>
-          <option value="">Choose a sample file…</option>
-          {SAMPLES.map(([f, d]) => <option key={f} value={f}>{f.replace(".xlsx", "")} — {d}</option>)}
-        </select>
-        <button className="btn" disabled={busy || !pick} onClick={() => runSample(pick)}>Run sample</button>
-        {pick ? <a className="btn ghost" href={`/samples/${pick}`} download>Download</a> : <span className="btn ghost" aria-disabled="true">Download</span>}
-      </div>
-      {res && res.ok && (
-        <div className="okbox">
-          <b>Started {res.event_id}.</b> Invitations are going out to {res.guestCount} guests. Open Headcount or Mail threads to follow along.
-          {res.warnings.length > 0 && (<div className="warnbox"><b>Warnings</b><ul>{res.warnings.map((w, i) => <li key={i}>{w}</li>)}</ul></div>)}
+    <>
+      <PageHead title="New event" sub="Upload the guest list. If anything in it is wrong, nothing is sent to guests and you see exactly what to fix." />
+      <section className="glass panel upload">
+        <div
+          className={"drop" + (over ? " over" : "")}
+          role="button"
+          tabIndex={0}
+          onClick={() => input.current?.click()}
+          onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); input.current?.click(); } }}
+          onDragOver={(e) => { e.preventDefault(); setOver(true); }}
+          onDragLeave={() => setOver(false)}
+          onDrop={(e) => { e.preventDefault(); setOver(false); const f = e.dataTransfer.files?.[0]; if (f) send(f); }}
+        >
+          <UploadIcon size={24} strokeWidth={1.75} aria-hidden />
+          <b>{busy ? "Checking the file and starting the event…" : "Drop the .xlsx here, or click to choose it"}</b>
+          <span className="muted">Invitations go out as soon as the file passes the checks.</span>
+          <input ref={input} type="file" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" hidden
+            onChange={(e) => { const f = e.target.files?.[0]; if (f) send(f); e.target.value = ""; }} />
         </div>
-      )}
-      {res && !res.ok && (
-        <div className="errbox">
-          <b>This file was rejected. Nothing was sent to guests.</b>
-          {res.hostNotified ? " The host has been emailed." : " No valid host email was found, so only this dashboard shows the problem."}
-          <ul>{res.errors.map((e, i) => <li key={i}>{e}</li>)}</ul>
-          {res.warnings.length > 0 && <div className="warnbox"><ul>{res.warnings.map((w, i) => <li key={i}>{w}</li>)}</ul></div>}
+        {res && !res.ok && (
+          <div className="errbox" role="alert">
+            <b>This file was rejected. Nothing was sent to guests.</b>
+            {res.hostNotified ? " The host has been emailed." : " No valid host email was found, so only this dashboard shows the problem."}
+            <ul>{res.errors.map((e, i) => <li key={i}>{e}</li>)}</ul>
+            {res.warnings.length > 0 && <div className="warnbox"><ul>{res.warnings.map((w, i) => <li key={i}>{w}</li>)}</ul></div>}
+          </div>
+        )}
+        <div className="format">
+          <h2>What the file needs</h2>
+          <dl>
+            <dt>Guests sheet</dt><dd>guest_id, name, email, vip (Yes or No)</dd>
+            <dt>Event sheet</dt><dd>event_id, event_name, venue_capacity, host_email, reminder_gap_minutes, rsvp_window_minutes (at most 120)</dd>
+          </dl>
         </div>
-      )}
-    </section>
+        <div className="samples">
+          <h2>No file handy?</h2>
+          <div className="row">
+            <select aria-label="Sample file" value={pick} disabled={busy} onChange={(e) => setPick(e.target.value)}>
+              <option value="">Choose a sample file…</option>
+              {SAMPLES.map(([f, d]) => <option key={f} value={f}>{f.replace(".xlsx", "")} — {d}</option>)}
+            </select>
+            <button className="btn" disabled={busy || !pick} onClick={() => runSample(pick)}>Run sample</button>
+            {pick ? <a className="btn ghost" href={`/samples/${pick}`} download>Download</a> : <span className="btn ghost" aria-disabled="true">Download</span>}
+          </div>
+        </div>
+      </section>
+    </>
   );
 }
 
-// ---------------------------------------------------------------- Events
-function EventsTab({ events, now, onChange, onOpen }: { events: EventView[]; now: number; onChange: () => void; onOpen: (id: string) => void }) {
-  if (!events.length) return <div className="glass panel empty">No events yet. Upload a file on the Upload tab and its seat map appears here.</div>;
-  async function del(id: string) {
-    if (!confirm(`Delete ${id} and all its guests, emails and alerts? This cannot be undone.`)) return;
-    await fetch(`/api/events/${encodeURIComponent(id)}`, { method: "DELETE" });
-    onChange();
+// ---------------------------------------------------------------- one event
+function EventPage({ ev, section, now, messages, alerts, events, flash, onDismissFlash, onChange, onOpen, focus, go }: {
+  ev: EventView; section: Section; now: number; messages: Msg[]; alerts: Alert[]; events: EventView[]; flash: Flash | null;
+  onDismissFlash: () => void; onChange: () => void; onOpen: (evId: string, guestId: string | null) => void;
+  focus: { guestId: string; n: number } | null; go: (v: View) => void;
+}) {
+  const e = ev.event;
+  const live = e.status === "running";
+  const finalMail = messages.find((m) => m.event_id === e.event_id && m.kind === "final_headcount");
+  const [confirmDel, setConfirmDel] = useState(false);
+  async function del() {
+    await fetch(`/api/events/${encodeURIComponent(e.event_id)}`, { method: "DELETE" });
+    await onChange();
+    go({ k: "events" });
   }
+  const id = e.event_id;
+  const mine = alerts.filter((a) => a.event_id === id);
+
   return (
-    <div className="cards">
-      {events.map((e) => {
-        const left = e.event.close_at - now;
-        const pct = Math.min(100, Math.round((e.seatsUsed / e.event.capacity) * 100));
-        return (
-          <article className="glass panel event" key={e.event.event_id}>
-            <div className="evhead">
-              <div><small>{e.event.event_id}</small><h3>{e.event.event_name}</h3></div>
-              <span className={"pill " + (e.event.status === "running" ? "warn" : "ok")}>{e.event.status === "running" ? "RSVP open" : "Closed"}</span>
+    <div className="evpage">
+      <header className="pagehead evheader">
+        <div className="ph-main">
+          <div className="ph-title"><h1 className="pagetitle">{e.event_name}</h1><span className="idchip">{id}</span></div>
+          <p className="ph-sub when">
+            {ev.isFinal
+              ? <>Closed {clock(e.closed_at)}{finalMail ? ` · ${finalMail.subject} sent to ${e.host_email}` : ""}</>
+              : <>Closes {clock(e.close_at)} · <b>{leftText(e.close_at - now)}</b> left</>}
+          </p>
+          <p className="ph-meta">
+            <span className={"pill " + (live ? "warn" : "ok")}>{live ? "Collecting replies" : "Closed"}</span>
+            <span>Host {e.host_email}</span><span>Capacity {e.capacity}</span><span>Reminder gap {e.gap_min} min</span><span>Window {e.window_min} min</span>
+          </p>
+        </div>
+        <div className="ph-actions">
+          {!confirmDel ? (
+            <button className="btn ghost danger" onClick={() => setConfirmDel(true)}><Trash2 size={15} strokeWidth={1.75} aria-hidden />Delete event</button>
+          ) : (
+            <div className="confirm" role="group" aria-label="Confirm delete">
+              <span>Delete {id} with all its guests, emails and alerts? This cannot be undone.</span>
+              <button className="btn danger solid" onClick={del}>Delete {id}</button>
+              <button className="btn ghost" onClick={() => setConfirmDel(false)}>Keep it</button>
             </div>
-            <div className="evnum"><b>{e.seatsUsed}</b> of {e.event.capacity} seats {e.isFinal ? "· final" : "· provisional"}</div>
-            <div className="meter" aria-hidden><div style={{ width: pct + "%" }} /></div>
-            <p className="muted">
-              {e.event.status === "running" ? <>Time left <b>{leftText(left)}</b> · closes {fmt(e.event.close_at)}</> : <>Closed {fmt(e.event.closed_at)}</>}
-            </p>
-            <p className="muted">Host {e.event.host_email} · gap {e.event.gap_min} min · window {e.event.window_min} min</p>
-            <p className="muted">
-              {e.counts.invited} invited · {e.counts.replied} replied · {e.counts.attending} attending · {e.counts.waitlisted} waitlisted · {e.counts.declined} declined · {e.counts.noReply} no reply
-            </p>
-            {e.event.warnings.length > 0 && <div className="warnbox"><ul>{e.event.warnings.map((w, i) => <li key={i}>{w}</li>)}</ul></div>}
-            <div className="row">
-              <button className="btn" onClick={() => onOpen(e.event.event_id)}>Open seat map</button>
-              <button className="btn ghost danger push" onClick={() => del(e.event.event_id)}>Delete</button>
-            </div>
-          </article>
-        );
-      })}
+          )}
+        </div>
+      </header>
+
+      {flash && (
+        <div className="okbox flash" role="status">
+          <b>Started {flash.eventId}.</b> Invitations are going out to {flash.guestCount} guests. Replies appear here as they come in.
+          <button className="btn ghost icon push" onClick={onDismissFlash} aria-label="Dismiss"><X size={14} aria-hidden /></button>
+          {flash.warnings.length > 0 && <div className="warnbox"><b>Warnings</b><ul>{flash.warnings.map((w, i) => <li key={i}>{w}</li>)}</ul></div>}
+        </div>
+      )}
+      {e.warnings.length > 0 && !flash && <div className="warnbox"><ul>{e.warnings.map((w, i) => <li key={i}>{w}</li>)}</ul></div>}
+
+      <Progress steps={progressOf(ev, messages, now)} />
+
+      <nav className="sectnav" aria-label="Event sections">
+        {SECTIONS.map(({ s, label, icon: Icon }) => (
+          <a key={s} href={hrefOf({ k: "event", id, s })} className={section === s ? "on" : ""} aria-current={section === s ? "page" : undefined}>
+            <Icon size={16} strokeWidth={1.75} aria-hidden />{label}
+            {s === "guests" && <span className="cnt">{ev.counts.invited}</span>}
+          </a>
+        ))}
+      </nav>
+
+      <div className="evbody">
+        <div className="evmain">
+          {section === "seating" && <SeatingSection ev={ev} messages={messages} onChange={onChange} focus={focus} />}
+          {section === "guests" && <GuestsSection ev={ev} onOpen={(g) => onOpen(id, g)} />}
+          {section === "mail" && <MailSection ev={ev} messages={messages} onChange={onChange} />}
+          {section === "final" && <FinalSection ev={ev} messages={messages} />}
+        </div>
+        <AttentionRail alerts={mine} events={events} onChange={onChange} onOpen={onOpen} />
+      </div>
     </div>
   );
 }
 
-// ---------------------------------------------------------------- Guests
-function GuestsTab({ ev }: { ev: EventView | null }) {
-  if (!ev) return <div className="glass panel empty">No event selected.</div>;
+function GuestsSection({ ev, onOpen }: { ev: EventView; onOpen: (guestId: string) => void }) {
   return (
-    <section className="glass panel tblwrap">
+    <section className="glass panel tblwrap" aria-label="Guests">
       <table>
-        <thead><tr><th>ID</th><th>Name</th><th>Status</th><th>Plus-ones</th><th>Seats</th><th>Dietary</th><th>Reminders</th><th>Last reply</th></tr></thead>
+        <thead><tr><th>Guest</th><th>Status</th><th>Plus-ones</th><th>Seats</th><th>Dietary</th><th>Reminders</th><th>Last reply</th><th><span className="sr">Open</span></th></tr></thead>
         <tbody>
           {ev.guests.map((g) => (
             <tr key={g.guest_id}>
-              <td className="id">{g.guest_id}</td>
-              <td>{g.name}{g.vip && <span className="vip">VIP</span>}<div className="muted">{g.email}</div></td>
+              <td><b>{g.guest_id}</b> {g.name}{g.vip && <span className="vip">VIP</span>}<div className="muted">{g.email}</div></td>
               <td><span className={"st " + tone(g.status)}>{g.status}</span></td>
               <td>{g.answered === "yes" ? g.plus_ones : "—"}</td>
               <td>{g.seats ?? "—"}</td>
               <td>{[g.dietary_own && "own: " + g.dietary_own, g.dietary_pp && "plus-ones: " + g.dietary_pp].filter(Boolean).join(" · ") || "—"}</td>
               <td>{g.reminders_sent} of 2</td>
               <td>{fmt(g.last_reply_at)}</td>
+              <td><button className="linkbtn" onClick={() => onOpen(g.guest_id)}>Thread</button></td>
             </tr>
           ))}
         </tbody>
@@ -307,26 +559,25 @@ function GuestsTab({ ev }: { ev: EventView | null }) {
   );
 }
 
-// ---------------------------------------------------------------- Threads
-function ThreadsTab({ ev, messages, onChange }: { ev: EventView | null; messages: Msg[]; onChange: () => void }) {
-  const [gid, setGid] = useState("");
+function MailSection({ ev, messages, onChange }: { ev: EventView; messages: Msg[]; onChange: () => void }) {
+  // Start on the first guest, so the view never flashes the host inbox first.
+  const [gid, setGid] = useState(() => ev.guests[0]?.guest_id ?? "");
   const [showHost, setShowHost] = useState(false);
-  const guests = ev?.guests ?? [];
+  const guests = ev.guests;
   useEffect(() => {
     if (guests.length && !guests.find((g) => g.guest_id === gid)) setGid(guests[0].guest_id);
   }, [guests, gid]);
-  const hostCount = useMemo(() => messages.filter((m) => ev && m.event_id === ev.event.event_id && m.guest_id === null).length, [messages, ev]);
-  if (!ev) return <div className="glass panel empty">No event selected.</div>;
+  const hostCount = useMemo(() => messages.filter((m) => m.event_id === ev.event.event_id && m.guest_id === null).length, [messages, ev]);
   const g = guests.find((x) => x.guest_id === gid) ?? null;
-
   return (
     <div className="inbox">
       <nav className="glass glist" aria-label="Threads">
-        <button className={showHost ? "on" : ""} onClick={() => setShowHost(true)}>
+        <button className={showHost ? "on" : ""} aria-current={showHost ? "true" : undefined} onClick={() => setShowHost(true)}>
           <b>Host inbox</b><span>{hostCount} emails to {ev.event.host_email}</span>
         </button>
         {guests.map((x) => (
-          <button key={x.guest_id} className={!showHost && x.guest_id === gid ? "on" : ""} onClick={() => { setShowHost(false); setGid(x.guest_id); }}>
+          <button key={x.guest_id} className={!showHost && x.guest_id === gid ? "on" : ""} aria-current={!showHost && x.guest_id === gid ? "true" : undefined}
+            onClick={() => { setShowHost(false); setGid(x.guest_id); }}>
             <b>{x.guest_id}</b> {x.name} {x.vip && <span className="vip">VIP</span>}
             <span className={"st " + tone(x.status)}>{x.status}</span>
           </button>
@@ -337,6 +588,27 @@ function ThreadsTab({ ev, messages, onChange }: { ev: EventView | null; messages
   );
 }
 
+function FinalSection({ ev, messages }: { ev: EventView; messages: Msg[] }) {
+  const mail = messages.find((m) => m.event_id === ev.event.event_id && m.kind === "final_headcount");
+  const lines = ev.lines.map((l) => `${l.guest_id} | ${l.status} | ${l.seats}`).join("\n");
+  return (
+    <section className="glass panel finalview">
+      {mail ? (
+        <>
+          <h2>{mail.subject}</h2>
+          <p className="muted">Sent {fmt(mail.created_at)} to {mail.to_addr}. The planner forwards it to the caterer by hand.</p>
+          <pre className="mono" tabIndex={0} aria-label="Final headcount email">{mail.body}</pre>
+        </>
+      ) : (
+        <>
+          <h2>Provisional lines</h2>
+          <p className="muted">The Final headcount is sent to {ev.event.host_email} once, when the window closes at {clock(ev.event.close_at)}. Until then it looks like this:</p>
+          <pre className="mono" tabIndex={0} aria-label={`Guest lines, ${ev.lines.length} guests`}>{lines}</pre>
+        </>
+      )}
+    </section>
+  );
+}
 /** One conversation: the host inbox (guest = null) or a guest's thread with the reply box. */
 function ThreadView({ ev, guest, messages, onChange, onClose, drawer }: { ev: EventView; guest: GuestView | null; messages: Msg[]; onChange: () => void; onClose?: () => void; drawer?: boolean }) {
   const [text, setText] = useState("");
@@ -410,88 +682,6 @@ function MsgView({ m }: { m: Msg }) {
           <div className="muted">{r.reason}</div>
         </div>
       )}
-    </div>
-  );
-}
-
-// ---------------------------------------------------------------- Alerts
-function AlertCard({ a, vip, onChange }: { a: Alert; vip: boolean; onChange: () => void }) {
-  const [msg, setMsg] = useState("");
-  const open = a.needs_decision && a.status !== "accepted" && a.status !== "declined";
-  async function decide(d: string) { setMsg(await decideAlert(a.id, d)); onChange(); }
-  return (
-    <article className={`glass alert ${a.status}${vip ? " vipcard" : ""}`}>
-      <div className="alhead">
-        <div>
-          {vip && <span className="vip">VIP</span>}{" "}
-          <span className={"pill " + (a.status === "pending" ? "bad" : a.status === "accepted" ? "ok" : "warn")}>{a.needs_decision ? a.status.toUpperCase() : "INFO"}</span>{" "}
-          <b>{a.event_id}</b> · {a.title}
-        </div>
-        <span className="muted">{fmt(a.created_at)}</span>
-      </div>
-      <pre>{a.detail}</pre>
-      {open && (
-        <div className="row">
-          <button className="btn" onClick={() => decide("accept")}>Accept</button>
-          <button className="btn ghost" onClick={() => decide("hold")}>Hold</button>
-          <button className="btn ghost danger push" onClick={() => decide("decline")}>Decline</button>
-        </div>
-      )}
-      {msg && <div className="muted">{msg}</div>}
-    </article>
-  );
-}
-
-function AlertsTab({ alerts, events, onChange }: { alerts: Alert[]; events: EventView[]; onChange: () => void }) {
-  const vipKeys = new Set(events.flatMap((e) => e.guests.filter((g) => g.vip).map((g) => `${e.event.event_id}|${g.guest_id}`)));
-  const isVip = (a: Alert) =>
-    a.type === "escalation" || a.type === "vip_over_capacity" || a.type === "vip_silence" || (!!a.guest_id && vipKeys.has(`${a.event_id}|${a.guest_id}`));
-  const isOpen = (a: Alert) => a.needs_decision && (a.status === "pending" || a.status === "held");
-  const vipOpen = alerts.filter((a) => isVip(a) && isOpen(a));
-  const otherOpen = alerts.filter((a) => !isVip(a) && isOpen(a));
-  const rest = alerts.filter((a) => !isOpen(a)).sort((a, b) => Number(isVip(b)) - Number(isVip(a)));
-  const vipGuests = events.flatMap((e) => e.guests.filter((g) => g.vip).map((g) => ({ e, g })));
-
-  return (
-    <div className="stack">
-      <section className="glass panel">
-        <h2><Crown size={18} strokeWidth={1.75} className="brass" aria-hidden /> VIP watch</h2>
-        <p className="muted">VIPs are seated first and escalated to you before anyone else.</p>
-        {vipGuests.length === 0 ? (
-          <div className="muted">No VIP guests yet. Upload an event with VIPs (vip = Yes) and they are tracked here live.</div>
-        ) : (
-          <div className="tblwrap">
-            <table>
-              <thead><tr><th>Event</th><th>VIP</th><th>Status</th><th>Plus-ones</th><th>Reminders</th><th>Last reply</th><th>Watch</th></tr></thead>
-              <tbody>
-                {vipGuests.map(({ e, g }) => {
-                  const silent = g.status === "NO REPLY YET";
-                  const closed = e.event.status === "closed";
-                  const flag = closed && g.status === "NO_REPLY" ? "Not counted, host decides" : silent && g.reminders_sent >= 1 ? "No reply after reminder" : g.status.startsWith("UNCLEAR") ? "Still unclear" : g.status.startsWith("HOLD") ? "Needs your decision" : "";
-                  return (
-                    <tr key={e.event.event_id + g.guest_id} className={flag ? "flag" : ""}>
-                      <td>{e.event.event_id}</td>
-                      <td><b>{g.guest_id}</b> {g.name}</td>
-                      <td>{g.status}</td>
-                      <td>{g.answered === "yes" ? g.plus_ones : "—"}</td>
-                      <td>{g.reminders_sent} of 2</td>
-                      <td>{fmt(g.last_reply_at)}</td>
-                      <td>{flag ? <b className="actc">{flag}</b> : <span className="muted">OK</span>}</td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </section>
-      {vipOpen.length > 0 && <h3 className="sect">VIP: act on these first ({vipOpen.length})</h3>}
-      {vipOpen.map((a) => <AlertCard key={a.id} a={a} vip onChange={onChange} />)}
-      {otherOpen.length > 0 && <h3 className="sect">Other decisions ({otherOpen.length})</h3>}
-      {otherOpen.map((a) => <AlertCard key={a.id} a={a} vip={false} onChange={onChange} />)}
-      {rest.length > 0 && <h3 className="sect">Information and resolved</h3>}
-      {rest.map((a) => <AlertCard key={a.id} a={a} vip={isVip(a)} onChange={onChange} />)}
-      {alerts.length === 0 && <div className="glass panel empty">No open alerts. VIP escalations, late replies, parties over 4 plus-ones and unusual replies are listed here, VIPs first.</div>}
     </div>
   );
 }
@@ -639,9 +829,8 @@ function SeatMap({ ev, selected, onSelect }: { ev: EventView; selected: string |
   );
 }
 
-function HeadcountTab({ ev, now, messages, onChange, focus }: { ev: EventView | null; now: number; messages: Msg[]; onChange: () => void; focus: { guestId: string; n: number } | null }) {
+function SeatingSection({ ev, messages, onChange, focus }: { ev: EventView; messages: Msg[]; onChange: () => void; focus: { guestId: string; n: number } | null }) {
   const [sel, setSel] = useState<string | null>(null);
-  useEffect(() => setSel(null), [ev?.event.event_id]);
   useEffect(() => { if (focus) setSel(focus.guestId); }, [focus]);
   useEffect(() => {
     if (!sel) return;
@@ -649,25 +838,15 @@ function HeadcountTab({ ev, now, messages, onChange, focus }: { ev: EventView | 
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [sel]);
-  if (!ev) return <div className="glass panel empty">No event selected. Upload a file to see its seat map.</div>;
   const lines = ev.lines.map((l) => `${l.guest_id} | ${l.status} | ${l.seats}`).join("\n");
   const selGuest = sel ? ev.guests.find((g) => g.guest_id === sel) ?? null : null;
   const waiting = ev.guests.filter((g) => !g.status.startsWith("ATTENDING") && !g.status.startsWith("YES") && !g.status.startsWith("DECLINED"));
   const declined = ev.guests.filter((g) => g.status.startsWith("DECLINED"));
-  const finalMail = messages.find((m) => m.event_id === ev.event.event_id && m.kind === "final_headcount");
 
   return (
     <div className="hc">
-      <section className="glass stage">
+      <section className="glass stage" aria-label="Seat map">
         <div className="stagehead">
-          <div>
-            <small>{ev.event.event_id}</small><h2>{ev.event.event_name}</h2>
-            <p className="when">
-              {ev.isFinal
-                ? <>Closed {clock(ev.event.closed_at)}{finalMail ? ` · ${finalMail.subject} sent to ${ev.event.host_email}` : ""}</>
-                : <>Closes {clock(ev.event.close_at)} · <b>{leftText(ev.event.close_at - now)}</b> left</>}
-            </p>
-          </div>
           <div className="count"><b>{ev.seatsUsed}</b><span>of {ev.event.capacity} seats · {ev.isFinal ? "final" : "provisional"}</span></div>
           <ul className="legend" aria-label="Legend">
             <li><i className="k-vip" />VIP</li><li><i className="k-guest" />Guest</li><li><i className="k-plus" />Plus-one</li><li><i className="k-free" />{ev.isFinal ? "Empty" : "Free"}</li>
@@ -684,7 +863,7 @@ function HeadcountTab({ ev, now, messages, onChange, focus }: { ev: EventView | 
 
       <div className="under">
         <section className="glass panel">
-          <h3>Guest lines</h3>
+          <h2>Guest lines</h2>
           <pre className="mono" tabIndex={0} aria-label={`Guest lines, ${ev.lines.length} guests`}>{lines}</pre>
           <div className="diet">
             <b>Dietary (seated)</b>
@@ -692,14 +871,14 @@ function HeadcountTab({ ev, now, messages, onChange, focus }: { ev: EventView | 
           </div>
         </section>
         {(waiting.length > 0 || declined.length > 0) && (
-          <section className="glass panel notseated">
-            {waiting.length > 0 && <h3>Not seated</h3>}
+          <section className="glass panel notseated" aria-label="Not seated">
+            {waiting.length > 0 && <h2>Not seated</h2>}
             {waiting.map((g) => (
               <button key={g.guest_id} className={"who" + (g.vip ? " vipo" : "")} onClick={() => setSel(g.guest_id)}>
                 <b>{g.guest_id} {g.name}{g.vip && <span className="vip">VIP</span>}</b><span>{g.status}</span>
               </button>
             ))}
-            {declined.length > 0 && <h3>Declined · never emailed again</h3>}
+            {declined.length > 0 && <h2>Declined · never emailed again</h2>}
             {declined.map((g) => (
               <button key={g.guest_id} className="who mu" onClick={() => setSel(g.guest_id)}><b>{g.guest_id} {g.name}</b><span>{g.status}</span></button>
             ))}
@@ -710,54 +889,55 @@ function HeadcountTab({ ev, now, messages, onChange, focus }: { ev: EventView | 
   );
 }
 
-// ---------------------------------------------------------------- Attention sidebar (every tab)
+// ---------------------------------------------------------------- attention
 /** First quoted line of an alert's detail, e.g. the guest's own words. */
 function quoteOf(detail: string): string | null {
   const m = detail.match(/"([^"\n]{1,140})"/);
   return m ? m[1] : null;
 }
 
-function AttentionBar({ alerts, events, onChange, onOpen }: { alerts: Alert[]; events: EventView[]; onChange: () => void; onOpen: (eventId: string, guestId: string | null) => void }) {
-  const [msg, setMsg] = useState<Record<number, string>>({});
-  const evById = new Map(events.map((e) => [e.event.event_id, e]));
-  const vipKeys = new Set(events.flatMap((e) => e.guests.filter((g) => g.vip).map((g) => `${e.event.event_id}|${g.guest_id}`)));
-  const isVip = (a: Alert) => a.type === "escalation" || a.type === "vip_over_capacity" || a.type === "vip_silence" || (!!a.guest_id && vipKeys.has(`${a.event_id}|${a.guest_id}`));
-  const byPriority = (a: Alert, b: Alert) => Number(isVip(b)) - Number(isVip(a)) || b.created_at - a.created_at;
-  const decisions = alerts.filter((a) => evById.has(a.event_id) && a.needs_decision && (a.status === "pending" || a.status === "held")).sort(byPriority);
-  const notes = alerts.filter((a) => evById.has(a.event_id) && !a.needs_decision).sort(byPriority).slice(0, 6);
-  async function decide(a: Alert, d: string) { const m = await decideAlert(a.id, d); setMsg((x) => ({ ...x, [a.id]: m })); onChange(); }
-
+/** One open decision: what happened, the guest's words, and the three answers. */
+function DecisionItem({ a, vip, onChange, onOpen, showEvent }: { a: Alert; vip: boolean; onChange: () => void; onOpen: (evId: string, guestId: string | null) => void; showEvent: boolean }) {
+  const [msg, setMsg] = useState("");
+  const q = quoteOf(a.detail);
+  async function decide(d: string) { setMsg(await decideAlert(a.id, d)); onChange(); }
   return (
-    <aside className="attention glass" aria-label="Needs your attention">
+    <article className={"att-item" + (vip ? " vipitem" : "")}>
+      <div className="att-meta">
+        {vip && <span className="vip">VIP</span>}
+        <span className={"pill " + (a.status === "held" ? "warn" : "bad")}>{a.status === "held" ? "Held" : "Decide"}</span>
+        {showEvent && <span>{a.event_id}</span>}<span>{clock(a.created_at)}</span>
+      </div>
+      <strong>{a.title}</strong>
+      {q && <p className="quote">“{q}”</p>}
+      <div className="row">
+        <button className="btn sm" onClick={() => decide("accept")}>Accept</button>
+        <button className="btn ghost sm" onClick={() => decide("hold")}>Hold</button>
+        <button className="btn ghost danger sm" onClick={() => decide("decline")}>Decline</button>
+        {a.guest_id && <button className="linkbtn push" onClick={() => onOpen(a.event_id, a.guest_id)}>Open</button>}
+      </div>
+      {msg && <p className="muted small">{msg}</p>}
+    </article>
+  );
+}
+
+/** Right-hand rail on an event page: that event's open decisions and notes. */
+function AttentionRail({ alerts, events, onChange, onOpen }: { alerts: Alert[]; events: EventView[]; onChange: () => void; onOpen: (evId: string, guestId: string | null) => void }) {
+  const isVip = vipTest(events);
+  const byPriority = (a: Alert, b: Alert) => Number(isVip(b)) - Number(isVip(a)) || b.created_at - a.created_at;
+  const decisions = alerts.filter(isOpenAlert).sort(byPriority);
+  const notes = alerts.filter((a) => !a.needs_decision).sort(byPriority).slice(0, 6);
+  return (
+    <aside className={"attention glass" + (decisions.length === 0 && notes.length === 0 ? " quiet" : "")} aria-label="Needs your attention">
       <h2><Bell size={17} strokeWidth={1.75} aria-hidden /> Needs your attention {decisions.length > 0 && <span className="badge">{decisions.length}</span>}</h2>
-      {decisions.length === 0 && <p className="muted calm">Nothing needs a decision right now. New VIP escalations, late replies and large parties appear here.</p>}
-      {decisions.map((a) => {
-        const q = quoteOf(a.detail);
-        return (
-          <article key={a.id} className={"att-item" + (isVip(a) ? " vipitem" : "")}>
-            <div className="att-meta">
-              {isVip(a) && <span className="vip">VIP</span>}
-              <span className={"pill " + (a.status === "held" ? "warn" : "bad")}>{a.status === "held" ? "Held" : "Decide"}</span>
-              <span>{a.event_id}</span><span>{clock(a.created_at)}</span>
-            </div>
-            <strong>{a.title}</strong>
-            {q && <p className="quote">“{q}”</p>}
-            <div className="row">
-              <button className="btn sm" onClick={() => decide(a, "accept")}>Accept</button>
-              <button className="btn ghost sm" onClick={() => decide(a, "hold")}>Hold</button>
-              <button className="btn ghost danger sm" onClick={() => decide(a, "decline")}>Decline</button>
-              {a.guest_id && <button className="linkbtn push" onClick={() => onOpen(a.event_id, a.guest_id)}>Open</button>}
-            </div>
-            {msg[a.id] && <p className="muted small">{msg[a.id]}</p>}
-          </article>
-        );
-      })}
+      {decisions.length === 0 && <p className="muted calm">Nothing to decide for this event. VIP escalations, late replies and large parties appear here.</p>}
+      {decisions.map((a) => <DecisionItem key={a.id} a={a} vip={isVip(a)} onChange={onChange} onOpen={onOpen} showEvent={false} />)}
       {notes.length > 0 && (
         <>
           <h3>For your notes</h3>
           {notes.map((a) => (
             <button key={a.id} className="att-note" onClick={() => onOpen(a.event_id, a.guest_id)}>
-              <span className="att-meta">{isVip(a) && <span className="vip">VIP</span>}<span>{a.event_id}</span><span>{clock(a.created_at)}</span></span>
+              <span className="att-meta">{isVip(a) && <span className="vip">VIP</span>}<span>{clock(a.created_at)}</span></span>
               <span className="t">{a.title}</span>
             </button>
           ))}
@@ -767,28 +947,98 @@ function AttentionBar({ alerts, events, onChange, onOpen }: { alerts: Alert[]; e
   );
 }
 
-// ---------------------------------------------------------------- Errors
-function ErrorsTab({ uploads, messages }: { uploads: State["uploads"]; messages: Msg[] }) {
-  const bad = (uploads as unknown as { id: number; created_at: number; filename: string; event_id: string | null; ok: boolean; errors: string[]; warnings: string[]; host_notified: boolean }[]).filter((u) => !u.ok);
-  const rejected = messages.filter((m) => m.kind === "file_rejected");
-  if (!bad.length) return <div className="glass panel empty">No rejected files so far.</div>;
+/** Every event's open decisions first (VIPs on top), then the VIP watch and the history. */
+function AttentionPage({ alerts, events, onChange, onOpen }: { alerts: Alert[]; events: EventView[]; onChange: () => void; onOpen: (evId: string, guestId: string | null) => void }) {
+  const known = new Set(events.map((e) => e.event.event_id));
+  const mine = alerts.filter((a) => known.has(a.event_id));
+  const isVip = vipTest(events);
+  const byPriority = (a: Alert, b: Alert) => Number(isVip(b)) - Number(isVip(a)) || b.created_at - a.created_at;
+  const open = mine.filter(isOpenAlert).sort(byPriority);
+  const history = mine.filter((a) => !isOpenAlert(a)).sort((a, b) => b.created_at - a.created_at);
+  const vipGuests = events.flatMap((e) => e.guests.filter((g) => g.vip).map((g) => ({ e, g })));
+
   return (
-    <div className="stack">
-      {bad.map((u) => (
-        <section className="glass panel" key={u.id}>
-          <div className="alhead">
-            <b>{u.filename || "file"} {u.event_id && <span className="muted">({u.event_id})</span>}</b>
-            <span className="muted">{fmt(u.created_at)}</span>
+    <>
+      <PageHead title="Needs your attention" sub={open.length ? `${open.length} decision${open.length === 1 ? "" : "s"} waiting, VIPs first` : "Nothing is waiting for you."} />
+      <section className="decisions" aria-label="Open decisions">
+        {open.length === 0 && <div className="glass panel empty">No open decisions. VIP escalations, late replies, parties over 4 plus-ones and unusual replies land here, VIPs first.</div>}
+        {open.map((a) => <DecisionItem key={a.id} a={a} vip={isVip(a)} onChange={onChange} onOpen={onOpen} showEvent />)}
+      </section>
+      <section className="glass panel">
+        <h2><Crown size={18} strokeWidth={1.75} className="brass" aria-hidden /> VIP watch</h2>
+        <p className="muted">VIPs are seated first and escalated to you before anyone else.</p>
+        {vipGuests.length === 0 ? (
+          <p className="muted">No VIP guests yet. Upload an event with VIPs (vip = Yes) and they are tracked here live.</p>
+        ) : (
+          <div className="tblwrap">
+            <table>
+              <thead><tr><th>Event</th><th>VIP</th><th>Status</th><th>Plus-ones</th><th>Reminders</th><th>Last reply</th><th>Watch</th></tr></thead>
+              <tbody>
+                {vipGuests.map(({ e, g }) => {
+                  const silent = g.status === "NO REPLY YET";
+                  const closed = e.event.status === "closed";
+                  const flag = closed && g.status === "NO_REPLY" ? "Not counted, host decides" : silent && g.reminders_sent >= 1 ? "No reply after reminder" : g.status.startsWith("UNCLEAR") ? "Still unclear" : g.status.startsWith("HOLD") ? "Needs your decision" : "";
+                  return (
+                    <tr key={e.event.event_id + g.guest_id} className={flag ? "flag" : ""}>
+                      <td><a href={hrefOf({ k: "event", id: e.event.event_id, s: "seating" })}>{e.event.event_id}</a></td>
+                      <td><b>{g.guest_id}</b> {g.name}</td>
+                      <td>{g.status}</td>
+                      <td>{g.answered === "yes" ? g.plus_ones : "—"}</td>
+                      <td>{g.reminders_sent} of 2</td>
+                      <td>{fmt(g.last_reply_at)}</td>
+                      <td>{flag ? <b className="actc">{flag}</b> : <span className="muted">OK</span>}</td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
           </div>
-          <div className="errbox"><ul>{u.errors.map((e, i) => <li key={i}>{e}</li>)}</ul></div>
-          {u.warnings.length > 0 && <div className="warnbox"><ul>{u.warnings.map((w, i) => <li key={i}>{w}</li>)}</ul></div>}
-          <p className="muted">
-            {u.host_notified ? `Host emailed (${rejected.length} “File rejected” email(s) in total; see below).` : "No valid host email in the file, so the host was not emailed."} Nothing was sent to guests.
-          </p>
+        )}
+      </section>
+      {history.length > 0 && (
+        <section className="glass panel history" aria-label="History">
+          <h2>History</h2>
+          <ul>
+            {history.map((a) => (
+              <li key={a.id}>
+                <span className="att-meta">{isVip(a) && <span className="vip">VIP</span>}<span className={"pill " + (a.status === "accepted" ? "ok" : a.status === "declined" ? "" : "warn")}>{a.needs_decision ? a.status : "info"}</span><span>{fmt(a.created_at)}</span></span>
+                <span className="t">{a.event_id} · {a.title}</span>
+              </li>
+            ))}
+          </ul>
         </section>
-      ))}
-      {rejected.length > 0 && <section className="glass panel"><h3>“File rejected” emails sent to hosts</h3>{rejected.map((m) => <MsgView key={m.id} m={m} />)}</section>}
-    </div>
+      )}
+    </>
+  );
+}
+
+// ---------------------------------------------------------------- uploads
+type UploadRow = { id: number; created_at: number; filename: string; event_id: string | null; ok: boolean; errors: string[]; warnings: string[]; host_notified: boolean };
+
+function UploadsPage({ uploads, messages, go }: { uploads: State["uploads"]; messages: Msg[]; go: (v: View) => void }) {
+  const rows = uploads as unknown as UploadRow[];
+  const rejected = messages.filter((m) => m.kind === "file_rejected");
+  return (
+    <>
+      <PageHead title="Uploads" sub={rows.length ? `${rows.filter((u) => u.ok).length} started · ${rows.filter((u) => !u.ok).length} rejected` : "Every uploaded file and what happened to it."}>
+        <button className="btn" onClick={() => go({ k: "new" })}><Plus size={15} strokeWidth={2} aria-hidden />New event</button>
+      </PageHead>
+      {rows.length === 0 && <div className="glass panel empty">No files uploaded yet.</div>}
+      <div className="stack">
+        {rows.map((u) => (
+          <section className="glass panel upl" key={u.id} aria-label={u.filename || "file"}>
+            <div className="alhead">
+              <b>{u.filename || "file"} {u.event_id && <span className="muted">({u.event_id})</span>}</b>
+              <span className="row"><span className={"pill " + (u.ok ? "ok" : "bad")}>{u.ok ? "Started" : "Rejected"}</span><span className="muted">{fmt(u.created_at)}</span></span>
+            </div>
+            {!u.ok && <div className="errbox"><ul>{u.errors.map((e, i) => <li key={i}>{e}</li>)}</ul></div>}
+            {u.warnings.length > 0 && <div className="warnbox"><ul>{u.warnings.map((w, i) => <li key={i}>{w}</li>)}</ul></div>}
+            {!u.ok && <p className="muted">{u.host_notified ? "The host was emailed the problems." : "No valid host email in the file, so the host was not emailed."} Nothing was sent to guests.</p>}
+          </section>
+        ))}
+        {rejected.length > 0 && <section className="glass panel"><h2>“File rejected” emails sent to hosts</h2>{rejected.map((m) => <MsgView key={m.id} m={m} />)}</section>}
+      </div>
+    </>
   );
 }
 

@@ -19,10 +19,32 @@ export async function deleteEvent(request: APIRequestContext, eventId: string) {
   await request.delete(`/api/events/${eventId}`);
 }
 
-export async function openTab(page: Page, name: string) {
-  // Tab buttons can carry a count badge ("Host alerts 2"), so match the start of the label.
-  const esc = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  await page.locator("nav.tabs button").filter({ hasText: new RegExp(`^${esc}`) }).click();
+/** Global pages in the sidebar: "Events", "Needs attention", "Uploads"; "New event" is the button. */
+export async function openTab(page: Page, name: "Events" | "Needs attention" | "Uploads" | "New event") {
+  if (name === "New event") {
+    await page.getByRole("button", { name: "New event" }).first().click();
+  } else {
+    await page.getByRole("navigation", { name: "Main" }).getByRole("link", { name: new RegExp(`^${name}`) }).click();
+  }
+  await expect(page.locator("h1.pagetitle")).toHaveText(name === "Needs attention" ? "Needs your attention" : name);
+}
+
+/** The New event page, where a file is uploaded. */
+export async function gotoNew(page: Page) {
+  await page.goto(`/?v=${Date.now()}#/new`); // a fresh load, not just a hash change
+  await expect(page.locator("h1.pagetitle")).toHaveText("New event");
+}
+
+export type Section = "seating" | "guests" | "mail" | "final";
+/** One event's page, on a section (seating by default). */
+export async function openEvent(page: Page, eventId: string, section: Section = "seating") {
+  // A fresh load every time: a hash-only change would show state up to 3 s old.
+  await page.goto(`/?v=${Date.now()}#/event/${eventId}/${section}`);
+  await expect(page.locator(".evheader .idchip")).toHaveText(eventId);
+}
+/** Switch section on the event page that is already open. */
+export async function openSection(page: Page, label: "Seating" | "Guests" | "Mail" | "Final headcount") {
+  await page.getByRole("navigation", { name: "Event sections" }).getByRole("link", { name: new RegExp(`^${label}`) }).click();
 }
 
 type State = { messages: { event_id: string; guest_id: string | null; kind: string; subject: string; body: string; to_addr: string | null; direction: string }[] };
@@ -58,10 +80,7 @@ export async function seedEvent(request: APIRequestContext, o: Parameters<typeof
 
 /** Open the Headcount tab on one event. */
 export async function openHeadcount(page: Page, eventId: string) {
-  await page.goto("/");
-  await openTab(page, "Headcount");
-  await page.locator("#event-pick").selectOption(eventId);
-  await expect(page.locator(".stagehead small")).toHaveText(eventId);
+  await openEvent(page, eventId, "seating");
 }
 
 /** Switch the fake Gemini server into (or out of) an outage. Always reset in afterEach. */
@@ -72,9 +91,7 @@ export async function geminiDown(request: APIRequestContext, down: boolean) {
 
 /** Open one thread in Mail threads ("G001" or "Host inbox") and return its messages. */
 export async function openThread(page: Page, eventId: string, who: string) {
-  await page.goto("/");
-  await openTab(page, "Mail threads");
-  await page.locator("#event-pick").selectOption(eventId);
+  await openEvent(page, eventId, "mail");
   const esc = who.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   await page.locator('nav[aria-label="Threads"] button').filter({ hasText: new RegExp(`^\\s*${esc}`) }).click();
   await expect(page.locator(".thread h2")).toContainText(who === "Host inbox" ? "Host inbox" : who);

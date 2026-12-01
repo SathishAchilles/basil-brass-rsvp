@@ -10,11 +10,14 @@ A web app for an events agency. A host uploads one Excel file per event. An agen
 
 The system never emails the caterer. The dashboard shows a tally and a "ready to send" status for the planner to forward by hand.
 
-## Tabs
+## How the dashboard is organised
 
-Upload · Events · Guests · Mail threads (with a box to reply *as* a guest, and Gemini's reading beside each reply) · Host alerts (Accept / Decline / Hold) · Headcount · Errors.
+Event-first. A sidebar holds **New event**, **Events**, **Needs attention** (with a count of open decisions), **Uploads**, the list of your events with time left, and the backend scheduler's heartbeat.
 
-**Needs your attention** is a sidebar on every tab: open host decisions across all events (VIPs first) with Accept / Hold / Decline, and an Open link that jumps to that guest on the seat map; heads-ups to note sit below. The Host alerts tab keeps the full history and the VIP watch list. Each event's close time is shown on its own Headcount header and Events card.
+* **New event**: drop the .xlsx or run a sample. A valid file opens the new event's page straight away; a rejected file stays here with every problem listed.
+* **Event page** (`#/event/EV-01/seating`): a header with the name, ID, close time, host and settings; a progress strip (Invitations, Reminder 1, Reminder 2, Window closes, Final headcount) with times and what was sent; and four sections, each with its own address: **Seating** (seat map, guest lines, not seated), **Guests** (table), **Mail** (host inbox and every guest thread, with a box to reply *as* a guest and Gemini's reading beside each reply) and **Final headcount** (the email as sent, or the provisional lines before the close). That event's open decisions sit beside it with Accept / Hold / Decline.
+* **Needs attention**: every event's open decisions, VIPs first, then the VIP watch list and the history. **Open** jumps to that guest on the seat map.
+* **Uploads**: every file and what happened to it, with the full list of problems for a rejected one.
 
 **Headcount is a seat map.** Every seat of the venue is drawn and filled in seating priority order: VIP parties first (brass, with a crown badge on the guest's own seat), then everyone else in reply order (basil green; plus-ones in the lighter tile next to their guest). Seat numbers are priority order, not a real table plan. Events of up to 20 seats are drawn as one banquet table with the VIPs at the head; larger events as an open hall filled from the head of the hall, with each party grouped together. A party held for the host's decision waits outside the seats as dashed chairs. Try `sample_large_hall.xlsx` (EV-05: 110 guests, 8 VIPs, 120 seats) from the Upload tab to see the open hall. Click any seat to open that guest's thread and reply box; the exact Final headcount lines and the dietary counts sit beside the map. Icons are [Lucide](https://lucide.dev) (`lucide-react`).
 
@@ -49,7 +52,7 @@ Tables are created automatically on first request. No migration step.
 | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GMAIL_REFRESH_TOKEN` | Gmail API credentials, used only when `MAIL_DRIVER=gmail` |
 | `GMAIL_POLL_SECONDS` | optional, default `60`: how often a tick checks the inbox for replies |
 
-Without a mail driver the app still works end to end: mail is stored and shown in Mail threads, just not delivered.
+Without a mail driver the app still works end to end: mail is stored and shown in each event's Mail, just not delivered.
 
 ### Sending through Gmail
 
@@ -90,7 +93,7 @@ All time-based work (reading Gmail replies, reminders, VIP heads-up, window clos
 * A reply after close becomes a "Host decision needed" item. Accept seats the guest if there is free space (otherwise waitlists them) and tells the guest. **No second Final headcount email is sent.**
 * An unclear reply never overrides an existing clear answer; the latest clear reply wins. Re-confirming "yes" keeps the guest's place in the seating order.
 * Dietary: Gemini groups related answers into categories ("veg" + "vegetarian"). Plus-ones share the guest's needs unless the guest says a need is theirs only. Counts cover seated people only.
-* Re-uploading an existing `event_id` is an error. Use the **Delete** button on the Events tab to re-run a file.
+* Re-uploading an existing `event_id` is an error. Use **Delete event** on the event's page to re-run a file.
 
 ### Final headcount email
 
@@ -110,7 +113,7 @@ vegetarian: 2
 
 ## Validation
 
-All problems are collected and shown together on the Upload tab and the Errors tab. If a valid host email exists, the host also gets `[EV-xx] File rejected`. Nothing is ever sent to guests for a rejected file.
+All problems are collected and shown together on the New event page and on Uploads. If a valid host email exists, the host also gets `[EV-xx] File rejected`. Nothing is ever sent to guests for a rejected file.
 
 Format: `Invalid field found: venue_capacity (Event, row 2): got "asbd", expected a whole number of 1 or more`
 

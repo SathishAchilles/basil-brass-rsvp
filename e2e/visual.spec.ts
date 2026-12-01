@@ -14,14 +14,15 @@ test.describe("visual regression", () => {
       await reply(request, "EV-VISH", g, t);
   });
 
-  const masks = (page: import("@playwright/test").Page) => [page.locator(".stagehead .when"), page.locator(".msg .meta"), page.locator("#event-pick"), page.locator("nav.tabs .badge"), page.locator(".sched")];
+  const masks = (page: import("@playwright/test").Page) => [page.locator(".evheader .when"), page.locator(".progress"), page.locator(".msg .meta"), page.locator(".sidebar .badge"), page.locator(".sched")];
 
-  // The sidebar lists every event in the shared test database, so it is hidden for stable images.
+  // The sidebar's event list and the attention rail show every event in the shared test database,
+  // so they are hidden for stable images.
   test.beforeEach(async ({ page }) => {
     await page.addInitScript(() => {
       document.addEventListener("DOMContentLoaded", () => {
         const s = document.createElement("style");
-        s.textContent = ".attention{visibility:hidden}";
+        s.textContent = ".attention, .evnav{visibility:hidden}";
         document.head.appendChild(s);
       });
     });

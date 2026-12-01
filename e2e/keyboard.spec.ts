@@ -1,5 +1,5 @@
 import { test, expect } from "@playwright/test";
-import { reply, seedEvent } from "./helpers";
+import { gotoNew, openEvent, reply, seedEvent } from "./helpers";
 
 // The whole host flow works without a mouse, with a visible focus indicator.
 test.describe.configure({ mode: "serial" });
@@ -11,23 +11,25 @@ test.describe("keyboard", () => {
     await reply(request, "EV-KB", "G001", "Yes, just me.");
   });
 
-  test("tabs are reachable with Tab, switch with Enter, and show a focus ring", async ({ page }) => {
+  test("the sidebar is reached first with Tab, opens pages with Enter, and shows a focus ring", async ({ page }) => {
     await page.goto("/");
     await page.keyboard.press("Tab");
-    const first = page.locator("nav.tabs button").first();
-    await expect(first).toBeFocused();
-    expect(await first.evaluate((el) => getComputedStyle(el).outlineStyle)).not.toBe("none");
-    for (let i = 0; i < 5; i++) await page.keyboard.press("Tab");
-    await expect(page.locator("nav.tabs button").nth(5)).toBeFocused();
+    await expect(page.getByRole("link", { name: /Basil & Brass/ })).toBeFocused();
+    await page.keyboard.press("Tab");
+    const newBtn = page.getByRole("button", { name: "New event" }).first();
+    await expect(newBtn).toBeFocused();
+    expect(await newBtn.evaluate((el) => getComputedStyle(el).outlineStyle)).not.toBe("none");
+    const attention = page.getByRole("navigation", { name: "Main" }).getByRole("link", { name: /^Needs attention/ });
+    for (let i = 0; i < 6 && !(await attention.evaluate((el) => el === document.activeElement)); i++) await page.keyboard.press("Tab");
+    await expect(attention).toBeFocused();
     await page.keyboard.press("Enter");
-    await expect(page.locator("nav.tabs button").nth(5)).toHaveAttribute("aria-current", "page");
+    await expect(page).toHaveURL(/#\/attention$/);
+    await expect(attention).toHaveAttribute("aria-current", "page");
   });
 
   test("a seat can be reached with Tab, opened with Enter and closed with Escape", async ({ page }) => {
-    await page.goto("/");
-    await page.locator("nav.tabs button").filter({ hasText: /^Headcount/ }).click();
-    await page.locator("#event-pick").selectOption("EV-KB");
-    await page.locator("#event-pick").focus();
+    await openEvent(page, "EV-KB");
+    await page.getByRole("navigation", { name: "Event sections" }).getByRole("link", { name: /^Seating/ }).focus();
     let label = "";
     for (let i = 0; i < 40 && label !== "G001 Aarav Mehta, VIP, seat 1"; i++) {
       await page.keyboard.press("Tab");
@@ -42,7 +44,7 @@ test.describe("keyboard", () => {
   });
 
   test("the upload drop zone opens the file picker from the keyboard", async ({ page }) => {
-    await page.goto("/");
+    await gotoNew(page);
     const drop = page.getByRole("button", { name: /Drop the .xlsx here/ });
     await drop.focus();
     const chooser = page.waitForEvent("filechooser");

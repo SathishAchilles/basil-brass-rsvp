@@ -1,6 +1,6 @@
 import { test, expect } from "@playwright/test";
 import fs from "node:fs";
-import { advance, openHeadcount, openTab, reply, seedEvent, state } from "./helpers";
+import { advance, gotoNew, openEvent, openHeadcount, openTab, reply, seedEvent, state } from "./helpers";
 
 // Host and guest journeys beyond the happy path, all driven through the UI.
 test.describe.configure({ mode: "serial" });
@@ -12,7 +12,7 @@ test.describe("UX flows", () => {
     await reply(request, "EV-FL", "G003", "Yes, 6 of us plus 5 cousins.");
   });
 
-  const item = (page: import("@playwright/test").Page, text: string) => page.locator(".attention .att-item").filter({ hasText: "EV-FL" }).filter({ hasText: text });
+  const item = (page: import("@playwright/test").Page, text: string) => page.locator(".attention .att-item").filter({ hasText: text });
   const seatsOf = (page: import("@playwright/test").Page, gid: string) => page.locator(`svg.map [data-guest="${gid}"]`);
 
   test("Accept on a held party seats it from the seat map", async ({ page }) => {
@@ -47,37 +47,42 @@ test.describe("UX flows", () => {
     await openHeadcount(page, "EV-FL");
     await expect(page.locator(".count span")).toContainText("final");
     await expect(item(page, "Late reply from Esha Joshi (G005)")).toBeVisible();
-    await expect(page.locator(".stagehead .when")).toContainText("Closed");
-    await expect(page.locator(".stagehead .when")).toContainText("[EV-FL] Final headcount sent to host@basilbrass.example");
-    await openTab(page, "Host alerts");
+    await expect(page.locator(".evheader .when")).toContainText("Closed");
+    await expect(page.locator(".evheader .when")).toContainText("[EV-FL] Final headcount sent to host@basilbrass.example");
+    await expect(page.getByRole("list", { name: "Progress" }).locator(".step.done")).toHaveCount(5);
+    await openTab(page, "Needs attention");
     await expect(page.getByText(/Late reply from Esha Joshi \(G005\)/).first()).toBeVisible();
   });
 
   test("every shipped bad file is rejected on screen and starts no event", async ({ page, request }) => {
     const bad = fs.readdirSync("public/samples").filter((f) => f.startsWith("bad_"));
     expect(bad.length).toBeGreaterThanOrEqual(5);
-    await page.goto("/");
+    await gotoNew(page);
     for (const f of bad) {
       const before = (await state(request)).messages.filter((m) => m.guest_id !== null && m.direction === "out").length;
       await page.setInputFiles("input[type=file]", `public/samples/${f}`);
       await expect(page.locator(".errbox"), f).toContainText("This file was rejected. Nothing was sent to guests.");
       expect((await state(request)).messages.filter((m) => m.guest_id !== null && m.direction === "out").length, f).toBe(before);
     }
-    await openTab(page, "Errors");
-    await expect(page.locator("section.glass.panel").filter({ hasText: "bad_many_errors.xlsx" }).first()).toBeVisible();
+    await openTab(page, "Uploads");
+    await expect(page.getByRole("region", { name: "bad_many_errors.xlsx" }).first()).toContainText("Rejected");
   });
 
-  test("deleting an event from the Events tab asks first and removes it", async ({ page, request }) => {
+  test("deleting an event from its page asks first, then removes it and returns to Events", async ({ page, request }) => {
     await seedEvent(request, { id: "EV-DEL", name: "Delete Me Dinner", capacity: 10, guests: 3 });
     await page.goto("/");
-    await openTab(page, "Events");
-    const card = page.locator("article.event").filter({ hasText: "Delete Me Dinner" });
-    await expect(card).toBeVisible();
-    page.once("dialog", (d) => d.dismiss());
-    await card.getByRole("button", { name: "Delete" }).click();
-    await expect(card).toBeVisible();
-    page.once("dialog", (d) => d.accept());
-    await card.getByRole("button", { name: "Delete" }).click();
-    await expect(card).toHaveCount(0);
+    await page.getByRole("list", { name: "All events" }).getByRole("link", { name: /Delete Me Dinner/ }).click();
+    await expect(page.locator(".evheader h1")).toHaveText("Delete Me Dinner");
+    await page.getByRole("button", { name: "Delete event" }).click();
+    const confirm = page.getByRole("group", { name: "Confirm delete" });
+    await expect(confirm).toContainText("This cannot be undone.");
+    await confirm.getByRole("button", { name: "Keep it" }).click();
+    await expect(page.locator(".evheader h1")).toHaveText("Delete Me Dinner");
+    await page.getByRole("button", { name: "Delete event" }).click();
+    await page.getByRole("button", { name: "Delete EV-DEL" }).click();
+    await expect(page).toHaveURL(/#\/$/);
+    await expect(page.locator("h1.pagetitle")).toHaveText("Events");
+    await expect(page.getByText("Delete Me Dinner")).toHaveCount(0);
+    expect((await (await request.get("/api/state")).json()).events.some((e: { event: { event_id: string } }) => e.event.event_id === "EV-DEL")).toBe(false);
   });
 });
