@@ -14,7 +14,7 @@ test.describe("visual regression", () => {
       await reply(request, "EV-VISH", g, t);
   });
 
-  const masks = (page: import("@playwright/test").Page) => [page.locator(".stagehead .when"), page.locator(".msg .meta"), page.locator("#event-pick"), page.locator("nav.tabs .badge")];
+  const masks = (page: import("@playwright/test").Page) => [page.locator(".stagehead .when"), page.locator(".msg .meta"), page.locator("#event-pick"), page.locator("nav.tabs .badge"), page.locator(".sched")];
 
   // The sidebar lists every event in the shared test database, so it is hidden for stable images.
   test.beforeEach(async ({ page }) => {

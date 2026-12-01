@@ -19,6 +19,8 @@ export async function buildState() {
   const alerts = await q<AlertRow>(`SELECT * FROM alerts ORDER BY id DESC`);
   const messages = await q<MessageRow>(`SELECT * FROM messages ORDER BY id`);
   const uploads = await q(`SELECT * FROM upload_log ORDER BY id DESC LIMIT 30`);
+  const run = (await q<{ last_at: number; source: string | null }>(`SELECT last_at, source FROM scheduler_runs WHERE name='tick'`))[0];
+  const scheduler = run ? { lastAt: Number(run.last_at), source: run.source ?? "unknown" } : null;
 
   const now = Date.now();
   const out = events.map((ev) => {
@@ -86,5 +88,5 @@ export async function buildState() {
     };
   });
 
-  return { now, events: out, alerts, messages, uploads };
+  return { now, events: out, alerts, messages, uploads, scheduler };
 }

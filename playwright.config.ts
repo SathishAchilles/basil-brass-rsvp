@@ -15,6 +15,8 @@ const offline = {
   RESEND_API_KEY: "",
   MOCK_RECIPIENT: "",
   MAIL_LIVE: "",
+  TICK_INTERVAL_SECONDS: "0", // no local scheduler: the tests move time themselves
+  CRON_SECRET: "", // /api/tick open to the test runner
 };
 
 export default defineConfig({

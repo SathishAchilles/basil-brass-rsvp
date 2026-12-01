@@ -61,14 +61,21 @@ With `MAIL_DRIVER=gmail` the agent sends as your Google account (no domain neede
 
 Replies: each tick (at most once per `GMAIL_POLL_SECONDS`) lists the last three days of the inbox (ids only), opens only messages on threads the agent started, matches them to the guest by `In-Reply-To` (or by the thread, when only one guest is on it), strips the quoted history and runs the usual reply handling. Every inbox message is recorded in `inbound_seen`, so a reply is never counted twice; one that fails on a temporary error (Gmail or database) is retried on the next poll, up to three times. Before sending any reminder or closing a window, a tick reads the inbox once more (at most every 10 seconds), so a reply already in the mailbox stops the reminder. A reply counts by the time it reached the mailbox: one that arrived before the deadline is on time even if it is read after it. Out-of-office replies are ignored, and with `MAIL_LIVE=1` only a reply from the guest's own address counts. Personal Gmail sends about 500 emails a day.
 
-## How timing works (important for Vercel)
+## How timing works (backend scheduler)
 
-Vercel's free (Hobby) plan only allows cron jobs about once a day, which is too coarse for minute-level reminder gaps. So:
+All time-based work (reading Gmail replies, reminders, VIP heads-up, window close, sending queued mail) is done by `/api/tick`, and only the backend calls it. The dashboard just reads `/api/state`; reminders and closes happen whether or not anyone has it open.
 
-* `/api/tick` does all the time-based work (reminders, VIP heads-up, window close, sending queued mail). It is idempotent: every step claims its work atomically, so calling it often or concurrently never double-sends.
-* The dashboard calls it every 15 seconds while open.
-* A free external pinger (cron-job.org) calls `https://YOUR-APP/api/tick` every minute so things still fire when nobody has the page open.
-* Replies are also checked against the clock: a reply after the window closes triggers the close first.
+* **Production: pg_cron + pg_net in Supabase.** A pg_cron job (`basil-brass-tick`) POSTs to `/api/tick` every 30 seconds through pg_net. The tick URL and the bearer secret live in Supabase Vault, not in the job text. Set it up (idempotent) with:
+  ```
+  DATABASE_URL=... TICK_URL=https://<app>/api/tick CRON_SECRET=<same as on Vercel> npx tsx scripts/pg-cron.ts install
+  DATABASE_URL=... npx tsx scripts/pg-cron.ts status     # job, last runs, app heartbeat
+  DATABASE_URL=... npx tsx scripts/pg-cron.ts remove
+  ```
+* **`/api/tick` needs `Authorization: Bearer $CRON_SECRET`.** On Vercel it refuses to run (503) if `CRON_SECRET` is not set, so it is never open to the public. Locally, without a secret, it is open.
+* **Development: a local timer.** `next dev` / `next start` (not on Vercel) run the same tick every `TICK_INTERVAL_SECONDS` (default 30) from `instrumentation.ts`; `TICK_INTERVAL_SECONDS=0` turns it off (the Playwright run does, and moves time itself).
+* **Safe to call often or concurrently.** Every step claims its work atomically, so overlapping calls never double-send. Before a reminder or a close, the tick reads the inbox once more.
+* **Heartbeat.** Each tick records when it ran and who called it (`scheduler_runs`); the dashboard header shows "Scheduler ran 12s ago · pg_cron" and turns red if no tick ran for two minutes.
+* Preview deployments are behind Vercel login, so pg_cron only drives production.
 
 ## Rules as built
 
@@ -157,4 +164,4 @@ Ports used by Playwright: 3310 (app) and 3319 (fake Gemini).
 
 ## Deploy
 
-Push to GitHub, import the repo in Vercel, add the environment variables above, deploy. Then add the cron-job.org pinger for `/api/tick`.
+Push to GitHub, import the repo in Vercel, add the environment variables above, deploy. Then set `CRON_SECRET` on Vercel and install the pg_cron job (see "How timing works").

@@ -424,7 +424,7 @@ export async function pollInbox(opts: { force?: boolean } = {}): Promise<{ check
 // tick: reminders, VIP heads-up, window close, outbox
 // ---------------------------------------------------------------------------
 
-export async function tick(opts: { flush?: boolean } = {}) {
+export async function tick(opts: { flush?: boolean; source?: string } = {}) {
   // Replies first, so a reply that arrived before the deadline is counted before the window closes.
   const inbox: { checked: number; processed: number; error?: string } = { checked: 0, processed: 0 };
   const poll = async (force: boolean) => {
@@ -493,7 +493,14 @@ export async function tick(opts: { flush?: boolean } = {}) {
     }
   }
   const flush = opts.flush === false ? null : await flushOutbox(40_000);
-  return { events: events.length, reminders, closed, inbox, flush };
+  const result = { events: events.length, reminders, closed, inbox, flush };
+  // Heartbeat for the dashboard: a stale "last run" means the scheduler stopped.
+  await q(
+    `INSERT INTO scheduler_runs (name, last_at, source, detail) VALUES ('tick', $1, $2, $3)
+     ON CONFLICT (name) DO UPDATE SET last_at = EXCLUDED.last_at, source = EXCLUDED.source, detail = EXCLUDED.detail`,
+    [Date.now(), opts.source ?? "direct", JSON.stringify(result)],
+  );
+  return result;
 }
 
 // ---------------------------------------------------------------------------

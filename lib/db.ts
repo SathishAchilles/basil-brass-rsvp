@@ -117,7 +117,7 @@ export async function resetDbForTests(): Promise<void> {
   if (!usePglite() && !(usePostgres() && dbSchema().endsWith("_test")))
     throw new Error("resetDbForTests only runs with DB_DRIVER=pglite, or DB_DRIVER=postgres with a DB_SCHEMA ending in _test");
   await ensureSchema();
-  await rawQ(`TRUNCATE events, guests, messages, alerts, upload_log, inbound_seen RESTART IDENTITY`);
+  await rawQ(`TRUNCATE events, guests, messages, alerts, upload_log, inbound_seen, scheduler_runs RESTART IDENTITY`);
 }
 
 let schemaReady: Promise<void> | null = null;
@@ -201,6 +201,13 @@ export function ensureSchema(): Promise<void> {
           outcome text NOT NULL
         )`,
         `ALTER TABLE inbound_seen ADD COLUMN IF NOT EXISTS attempts int NOT NULL DEFAULT 1`,
+        // When the scheduler last ran a tick, and who called it (pg_cron, local, test).
+        `CREATE TABLE IF NOT EXISTS scheduler_runs (
+          name text PRIMARY KEY,
+          last_at float8 NOT NULL,
+          source text,
+          detail jsonb
+        )`,
         `CREATE TABLE IF NOT EXISTS alerts (
           id serial PRIMARY KEY,
           event_id text NOT NULL,
@@ -227,7 +234,7 @@ export function ensureSchema(): Promise<void> {
       ];
       if (usePostgres()) {
         // Row-level security on, no policies: only the server's own role reaches these tables.
-        for (const t of ["events", "guests", "messages", "alerts", "upload_log", "inbound_seen"]) stmts.push(`ALTER TABLE ${t} ENABLE ROW LEVEL SECURITY`);
+        for (const t of ["events", "guests", "messages", "alerts", "upload_log", "inbound_seen", "scheduler_runs"]) stmts.push(`ALTER TABLE ${t} ENABLE ROW LEVEL SECURITY`);
       }
       for (const s of stmts) await rawQ(s);
     })().catch((e) => {

@@ -84,11 +84,9 @@ export default function Page() {
     refresh();
     const a = setInterval(refresh, 3000);
     const b = setInterval(() => setTickN((n) => n + 1), 1000);
-    // The page also drives the agent while it is open (an external pinger does it when it is not).
-    const poke = () => fetch("/api/tick", { method: "POST" }).catch(() => {});
-    poke();
-    const c = setInterval(poke, 15000);
-    return () => { clearInterval(a); clearInterval(b); clearInterval(c); };
+    // The page only reads state. Reminders and closes run on the backend scheduler (pg_cron in
+    // production, a local timer in development), whether or not this page is open.
+    return () => { clearInterval(a); clearInterval(b); };
   }, [refresh]);
 
   const events = state?.events ?? [];
@@ -124,7 +122,7 @@ export default function Page() {
             );
           })}
         </nav>
-        <div aria-hidden />
+        <SchedulerStatus s={state?.scheduler ?? null} />
       </header>
 
       <div className="layout">
@@ -790,6 +788,20 @@ function ErrorsTab({ uploads, messages }: { uploads: State["uploads"]; messages:
         </section>
       ))}
       {rejected.length > 0 && <section className="glass panel"><h3>“File rejected” emails sent to hosts</h3>{rejected.map((m) => <MsgView key={m.id} m={m} />)}</section>}
+    </div>
+  );
+}
+
+/** Backend scheduler heartbeat: when /api/tick last ran and who called it. Stale after 2 minutes. */
+function SchedulerStatus({ s }: { s: State["scheduler"] }) {
+  const age = s ? Math.max(0, Math.round((Date.now() - s.lastAt) / 1000)) : null;
+  const stale = age === null || age > 120;
+  const ago = age === null ? "" : age < 60 ? `${age}s ago` : `${Math.floor(age / 60)}m ago`;
+  return (
+    <div className={"sched" + (stale ? " stale" : "")} role="status" title={s ? `Last tick called by ${s.source}` : "The backend scheduler has not run yet"}>
+      <span className="dot" aria-hidden />
+      <span>{age === null ? "Scheduler: not run yet" : `Scheduler ran ${ago}`}</span>
+      {s && <small>{s.source}</small>}
     </div>
   );
 }

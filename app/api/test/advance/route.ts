@@ -27,5 +27,5 @@ export async function POST(req: Request) {
      WHERE event_id=$1`,
     [eventId, ms],
   );
-  return NextResponse.json({ ok: true, ...(await tick({ flush: true })) });
+  return NextResponse.json({ ok: true, ...(await tick({ flush: true, source: "test-advance" })) });
 }
