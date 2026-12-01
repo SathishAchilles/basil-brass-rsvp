@@ -12,12 +12,13 @@ test.describe("UX flows", () => {
     await reply(request, "EV-FL", "G003", "Yes, 6 of us plus 5 cousins.");
   });
 
+  const item = (page: import("@playwright/test").Page, text: string) => page.locator(".attention .att-item").filter({ hasText: "EV-FL" }).filter({ hasText: text });
   const seatsOf = (page: import("@playwright/test").Page, gid: string) => page.locator(`svg.map [data-guest="${gid}"]`);
 
   test("Accept on a held party seats it from the seat map", async ({ page }) => {
     await openHeadcount(page, "EV-FL");
     await expect(page.getByRole("button", { name: "G002 · party of 11 held for your decision" })).toBeVisible();
-    await page.locator(".decision").filter({ hasText: "G002" }).getByRole("button", { name: "Accept" }).click();
+    await item(page, "(G002)").getByRole("button", { name: "Accept" }).click();
     await expect(page.getByRole("button", { name: "G002 · party of 11 held for your decision" })).toHaveCount(0);
     await expect(seatsOf(page, "G002")).toHaveCount(11);
     await expect(page.locator(".count b")).toHaveText("11");
@@ -25,7 +26,7 @@ test.describe("UX flows", () => {
 
   test("Decline on a held party moves it to declined", async ({ page }) => {
     await openHeadcount(page, "EV-FL");
-    await page.locator(".decision").filter({ hasText: "G003" }).getByRole("button", { name: "Decline" }).click();
+    await item(page, "(G003)").getByRole("button", { name: "Decline" }).click();
     await expect(page.getByRole("button", { name: "G003 · party of 11 held for your decision" })).toHaveCount(0);
     await expect(seatsOf(page, "G003")).toHaveCount(0);
   });
@@ -45,8 +46,9 @@ test.describe("UX flows", () => {
     await reply(request, "EV-FL", "G005", "Sorry, just realised I can come after all, just me.");
     await openHeadcount(page, "EV-FL");
     await expect(page.locator(".count span")).toContainText("final");
-    await expect(page.locator(".decision").filter({ hasText: "Late reply from Esha Joshi (G005)" })).toBeVisible();
-    await expect(page.locator(".live")).toContainText("Final headcount sent");
+    await expect(item(page, "Late reply from Esha Joshi (G005)")).toBeVisible();
+    await expect(page.locator(".stagehead .when")).toContainText("Closed");
+    await expect(page.locator(".stagehead .when")).toContainText("[EV-FL] Final headcount sent to host@basilbrass.example");
     await openTab(page, "Host alerts");
     await expect(page.getByText(/Late reply from Esha Joshi \(G005\)/).first()).toBeVisible();
   });

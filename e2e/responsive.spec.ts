@@ -18,7 +18,13 @@ test.describe("responsive layout", () => {
       await page.setViewportSize({ width: w, height: h });
       await openHeadcount(page, "EV-RS");
       const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
-      expect(overflow, "page scrolls sideways").toBeLessThanOrEqual(0);
+      const wide = await page.evaluate(() =>
+        [...document.querySelectorAll("body *")]
+          .filter((el) => el.getBoundingClientRect().right > window.innerWidth + 1)
+          .slice(0, 5)
+          .map((el) => `${el.tagName.toLowerCase()}.${(el.getAttribute("class") ?? "").split(" ").join(".")} right=${Math.round(el.getBoundingClientRect().right)}`),
+      );
+      expect(overflow, `page scrolls sideways; elements past the edge: ${wide.join(" | ")}`).toBeLessThanOrEqual(0);
       const tabs = page.locator("nav.tabs button");
       await expect(tabs).toHaveCount(7);
       for (let i = 0; i < 7; i++) {

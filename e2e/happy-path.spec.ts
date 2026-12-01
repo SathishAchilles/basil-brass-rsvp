@@ -60,6 +60,6 @@ test.describe("host journey: upload, replies, close", () => {
     await page.getByRole("button", { name: /Host inbox/ }).click();
     await expect(page.locator(".msg .subj").filter({ hasText: "ESCALATION [G004]" })).toHaveCount(1);
     await openTab(page, "Host alerts");
-    await expect(page.getByText(/ESCALATION: VIP Dev Kapoor \(G004\) did not reply/)).toBeVisible();
+    await expect(page.locator("main").getByText(/ESCALATION: VIP Dev Kapoor \(G004\) did not reply/)).toBeVisible();
   });
 });

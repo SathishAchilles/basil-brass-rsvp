@@ -100,6 +100,13 @@ export default function Page() {
   const pendingAlerts = (state?.alerts ?? []).filter((a) => a.needs_decision && (a.status === "pending" || a.status === "held")).length;
   const now = Date.now() + skew;
   const showPicker = tab !== "Upload" && tab !== "Errors" && tab !== "Events" && events.length > 0;
+  // A sidebar item asks to open one guest on the seat map.
+  const [focus, setFocus] = useState<{ guestId: string; n: number } | null>(null);
+  const openGuest = (evId: string, guestId: string | null) => {
+    setEventId(evId);
+    setTab("Headcount");
+    if (guestId) setFocus((f) => ({ guestId, n: (f?.n ?? 0) + 1 }));
+  };
 
   return (
     <div className="app">
@@ -117,18 +124,10 @@ export default function Page() {
             );
           })}
         </nav>
-        <div className="livewrap">
-          {cur && (
-            <div className={"live" + (cur.isFinal ? " done" : "")}>
-              <i aria-hidden />
-              {cur.isFinal
-                ? <>Closed {clock(cur.event.closed_at)} · Final headcount sent</>
-                : <>{leftText(cur.event.close_at - now)} left · closes {clock(cur.event.close_at)}</>}
-            </div>
-          )}
-        </div>
+        <div aria-hidden />
       </header>
 
+      <div className="layout">
       <main>
         {loadErr && <div className="errbox">Could not load data: {loadErr}</div>}
         {showPicker && (
@@ -147,9 +146,11 @@ export default function Page() {
         {tab === "Guests" && <GuestsTab ev={cur} />}
         {tab === "Mail threads" && <ThreadsTab ev={cur} messages={state?.messages ?? []} onChange={refresh} />}
         {tab === "Host alerts" && <AlertsTab alerts={state?.alerts ?? []} events={events} onChange={refresh} />}
-        {tab === "Headcount" && <HeadcountTab ev={cur} alerts={state?.alerts ?? []} messages={state?.messages ?? []} onChange={refresh} />}
+        {tab === "Headcount" && <HeadcountTab ev={cur} now={now} messages={state?.messages ?? []} onChange={refresh} focus={focus} />}
         {tab === "Errors" && <ErrorsTab uploads={state?.uploads ?? []} messages={state?.messages ?? []} />}
       </main>
+      <AttentionBar alerts={state?.alerts ?? []} events={events} onChange={refresh} onOpen={openGuest} />
+      </div>
     </div>
   );
 }
@@ -339,8 +340,11 @@ function ThreadsTab({ ev, messages, onChange }: { ev: EventView | null; messages
 }
 
 /** One conversation: the host inbox (guest = null) or a guest's thread with the reply box. */
-function ThreadView({ ev, guest, messages, onChange, onClose }: { ev: EventView; guest: GuestView | null; messages: Msg[]; onChange: () => void; onClose?: () => void }) {
+function ThreadView({ ev, guest, messages, onChange, onClose, drawer }: { ev: EventView; guest: GuestView | null; messages: Msg[]; onChange: () => void; onClose?: () => void; drawer?: boolean }) {
   const [text, setText] = useState("");
+  const panel = useRef<HTMLElement>(null);
+  // As a drawer, take focus when it opens (or switches guest) so keyboard and screen-reader users land in it.
+  useEffect(() => { if (drawer) panel.current?.focus(); }, [drawer, guest?.guest_id]);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
   const list = useMemo(
@@ -360,7 +364,8 @@ function ThreadView({ ev, guest, messages, onChange, onClose }: { ev: EventView;
   }
   const party = guest ? ev.lines.find((l) => l.guest_id === guest.guest_id) : null;
   return (
-    <section className="glass thread">
+    <section ref={panel} className={"glass thread" + (drawer ? " drawer" : "")} tabIndex={drawer ? -1 : undefined}
+      role={drawer ? "dialog" : undefined} aria-modal={drawer ? false : undefined} aria-label={drawer && guest ? `Thread with ${guest.name}` : undefined}>
       <div className="thhead">
         <div>
           <h2>{guest ? `${guest.name} · ${guest.guest_id}` : `Host inbox · ${ev.event.host_email}`}</h2>
@@ -636,10 +641,10 @@ function SeatMap({ ev, selected, onSelect }: { ev: EventView; selected: string |
   );
 }
 
-function HeadcountTab({ ev, alerts, messages, onChange }: { ev: EventView | null; alerts: Alert[]; messages: Msg[]; onChange: () => void }) {
+function HeadcountTab({ ev, now, messages, onChange, focus }: { ev: EventView | null; now: number; messages: Msg[]; onChange: () => void; focus: { guestId: string; n: number } | null }) {
   const [sel, setSel] = useState<string | null>(null);
-  const [notes, setNotes] = useState<Record<number, string>>({});
   useEffect(() => setSel(null), [ev?.event.event_id]);
+  useEffect(() => { if (focus) setSel(focus.guestId); }, [focus]);
   useEffect(() => {
     if (!sel) return;
     const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") setSel(null); };
@@ -649,17 +654,22 @@ function HeadcountTab({ ev, alerts, messages, onChange }: { ev: EventView | null
   if (!ev) return <div className="glass panel empty">No event selected. Upload a file to see its seat map.</div>;
   const lines = ev.lines.map((l) => `${l.guest_id} | ${l.status} | ${l.seats}`).join("\n");
   const selGuest = sel ? ev.guests.find((g) => g.guest_id === sel) ?? null : null;
-  const open = alerts.filter((a) => a.event_id === ev.event.event_id && a.needs_decision && (a.status === "pending" || a.status === "held"));
   const waiting = ev.guests.filter((g) => !g.status.startsWith("ATTENDING") && !g.status.startsWith("YES") && !g.status.startsWith("DECLINED"));
   const declined = ev.guests.filter((g) => g.status.startsWith("DECLINED"));
   const finalMail = messages.find((m) => m.event_id === ev.event.event_id && m.kind === "final_headcount");
-  async function decide(id: number, d: string) { const m = await decideAlert(id, d); setNotes((n) => ({ ...n, [id]: m })); onChange(); }
 
   return (
     <div className="hc">
       <section className="glass stage">
         <div className="stagehead">
-          <div><small>{ev.event.event_id}</small><h2>{ev.event.event_name}</h2></div>
+          <div>
+            <small>{ev.event.event_id}</small><h2>{ev.event.event_name}</h2>
+            <p className="when">
+              {ev.isFinal
+                ? <>Closed {clock(ev.event.closed_at)}{finalMail ? ` · ${finalMail.subject} sent to ${ev.event.host_email}` : ""}</>
+                : <>Closes {clock(ev.event.close_at)} · <b>{leftText(ev.event.close_at - now)}</b> left</>}
+            </p>
+          </div>
           <div className="count"><b>{ev.seatsUsed}</b><span>of {ev.event.capacity} seats · {ev.isFinal ? "final" : "provisional"}</span></div>
           <ul className="legend" aria-label="Legend">
             <li><i className="k-vip" />VIP</li><li><i className="k-guest" />Guest</li><li><i className="k-plus" />Plus-one</li><li><i className="k-free" />{ev.isFinal ? "Empty" : "Free"}</li>
@@ -672,53 +682,90 @@ function HeadcountTab({ ev, alerts, messages, onChange }: { ev: EventView | null
         </p>
       </section>
 
-      {selGuest ? (
-        <ThreadView ev={ev} guest={selGuest} messages={messages} onChange={onChange} onClose={() => setSel(null)} />
-      ) : (
-        <aside className="side">
-          {open.map((a) => (
-            <article key={a.id} className="glass decision">
-              <div className="dhead"><b>{a.type === "escalation" ? "VIP escalation" : "Needs your decision"}</b><span>{clock(a.created_at)}</span></div>
-              <strong>{a.title}</strong>
-              <div className="row">
-                <button className="btn" onClick={() => decide(a.id, "accept")}>Accept</button>
-                <button className="btn ghost" onClick={() => decide(a.id, "hold")}>Hold</button>
-                <button className="btn ghost danger push" onClick={() => decide(a.id, "decline")}>Decline</button>
-              </div>
-              {notes[a.id] && <div className="muted">{notes[a.id]}</div>}
-            </article>
-          ))}
-          {ev.isFinal && finalMail && (
-            <section className="glass panel">
-              <div className="dhead"><span>Sent to {ev.event.host_email}</span><span>{clock(finalMail.created_at)}</span></div>
-              <strong>{finalMail.subject}</strong>
-            </section>
-          )}
-          <section className="glass panel">
-            <h3>Guest lines</h3>
-            <pre className="mono" tabIndex={0} aria-label={`Guest lines, ${ev.lines.length} guests`}>{lines}</pre>
-            <div className="diet">
-              <b>Dietary (seated)</b>
-              {Object.keys(ev.dietary ?? {}).length === 0 ? <span className="muted">None so far</span> : Object.entries(ev.dietary ?? {}).map(([k, n]) => <span key={k} className="chip">{k} {n}</span>)}
-            </div>
+      {selGuest && <ThreadView ev={ev} guest={selGuest} messages={messages} onChange={onChange} onClose={() => setSel(null)} drawer />}
+
+      <div className="under">
+        <section className="glass panel">
+          <h3>Guest lines</h3>
+          <pre className="mono" tabIndex={0} aria-label={`Guest lines, ${ev.lines.length} guests`}>{lines}</pre>
+          <div className="diet">
+            <b>Dietary (seated)</b>
+            {Object.keys(ev.dietary ?? {}).length === 0 ? <span className="muted">None so far</span> : Object.entries(ev.dietary ?? {}).map(([k, n]) => <span key={k} className="chip">{k} {n}</span>)}
+          </div>
+        </section>
+        {(waiting.length > 0 || declined.length > 0) && (
+          <section className="glass panel notseated">
+            {waiting.length > 0 && <h3>Not seated</h3>}
+            {waiting.map((g) => (
+              <button key={g.guest_id} className={"who" + (g.vip ? " vipo" : "")} onClick={() => setSel(g.guest_id)}>
+                <b>{g.guest_id} {g.name}{g.vip && <span className="vip">VIP</span>}</b><span>{g.status}</span>
+              </button>
+            ))}
+            {declined.length > 0 && <h3>Declined · never emailed again</h3>}
+            {declined.map((g) => (
+              <button key={g.guest_id} className="who mu" onClick={() => setSel(g.guest_id)}><b>{g.guest_id} {g.name}</b><span>{g.status}</span></button>
+            ))}
           </section>
-          {(waiting.length > 0 || declined.length > 0) && (
-            <section className="glass panel">
-              {waiting.length > 0 && <h3>Not seated</h3>}
-              {waiting.map((g) => (
-                <button key={g.guest_id} className={"who" + (g.vip ? " vipo" : "")} onClick={() => setSel(g.guest_id)}>
-                  <b>{g.guest_id} {g.name}{g.vip && <span className="vip">VIP</span>}</b><span>{g.status}</span>
-                </button>
-              ))}
-              {declined.length > 0 && <h3>Declined · never emailed again</h3>}
-              {declined.map((g) => (
-                <button key={g.guest_id} className="who mu" onClick={() => setSel(g.guest_id)}><b>{g.guest_id} {g.name}</b><span>{g.status}</span></button>
-              ))}
-            </section>
-          )}
-        </aside>
-      )}
+        )}
+      </div>
     </div>
+  );
+}
+
+// ---------------------------------------------------------------- Attention sidebar (every tab)
+/** First quoted line of an alert's detail, e.g. the guest's own words. */
+function quoteOf(detail: string): string | null {
+  const m = detail.match(/"([^"\n]{1,140})"/);
+  return m ? m[1] : null;
+}
+
+function AttentionBar({ alerts, events, onChange, onOpen }: { alerts: Alert[]; events: EventView[]; onChange: () => void; onOpen: (eventId: string, guestId: string | null) => void }) {
+  const [msg, setMsg] = useState<Record<number, string>>({});
+  const evById = new Map(events.map((e) => [e.event.event_id, e]));
+  const vipKeys = new Set(events.flatMap((e) => e.guests.filter((g) => g.vip).map((g) => `${e.event.event_id}|${g.guest_id}`)));
+  const isVip = (a: Alert) => a.type === "escalation" || a.type === "vip_over_capacity" || a.type === "vip_silence" || (!!a.guest_id && vipKeys.has(`${a.event_id}|${a.guest_id}`));
+  const byPriority = (a: Alert, b: Alert) => Number(isVip(b)) - Number(isVip(a)) || b.created_at - a.created_at;
+  const decisions = alerts.filter((a) => evById.has(a.event_id) && a.needs_decision && (a.status === "pending" || a.status === "held")).sort(byPriority);
+  const notes = alerts.filter((a) => evById.has(a.event_id) && !a.needs_decision).sort(byPriority).slice(0, 6);
+  async function decide(a: Alert, d: string) { const m = await decideAlert(a.id, d); setMsg((x) => ({ ...x, [a.id]: m })); onChange(); }
+
+  return (
+    <aside className="attention glass" aria-label="Needs your attention">
+      <h2><Bell size={17} strokeWidth={1.75} aria-hidden /> Needs your attention {decisions.length > 0 && <span className="badge">{decisions.length}</span>}</h2>
+      {decisions.length === 0 && <p className="muted calm">Nothing needs a decision right now. New VIP escalations, late replies and large parties appear here.</p>}
+      {decisions.map((a) => {
+        const q = quoteOf(a.detail);
+        return (
+          <article key={a.id} className={"att-item" + (isVip(a) ? " vipitem" : "")}>
+            <div className="att-meta">
+              {isVip(a) && <span className="vip">VIP</span>}
+              <span className={"pill " + (a.status === "held" ? "warn" : "bad")}>{a.status === "held" ? "Held" : "Decide"}</span>
+              <span>{a.event_id}</span><span>{clock(a.created_at)}</span>
+            </div>
+            <strong>{a.title}</strong>
+            {q && <p className="quote">“{q}”</p>}
+            <div className="row">
+              <button className="btn sm" onClick={() => decide(a, "accept")}>Accept</button>
+              <button className="btn ghost sm" onClick={() => decide(a, "hold")}>Hold</button>
+              <button className="btn ghost danger sm" onClick={() => decide(a, "decline")}>Decline</button>
+              {a.guest_id && <button className="linkbtn push" onClick={() => onOpen(a.event_id, a.guest_id)}>Open</button>}
+            </div>
+            {msg[a.id] && <p className="muted small">{msg[a.id]}</p>}
+          </article>
+        );
+      })}
+      {notes.length > 0 && (
+        <>
+          <h3>For your notes</h3>
+          {notes.map((a) => (
+            <button key={a.id} className="att-note" onClick={() => onOpen(a.event_id, a.guest_id)}>
+              <span className="att-meta">{isVip(a) && <span className="vip">VIP</span>}<span>{a.event_id}</span><span>{clock(a.created_at)}</span></span>
+              <span className="t">{a.title}</span>
+            </button>
+          ))}
+        </>
+      )}
+    </aside>
   );
 }
 

@@ -79,11 +79,8 @@ small { color: var(--ink-3); font-size: 12.5px; }
 .tabs button.on { background: var(--glass-strong); color: var(--ink); font-weight: 650; box-shadow: 0 3px 12px rgba(30, 50, 35, 0.14), inset 0 1px 0 #fff; }
 .tabs button.on svg { color: var(--ink); }
 .badge { background: var(--act); color: #fff; font-size: 11px; font-weight: 700; border-radius: 10px; padding: 1px 6px; }
-.livewrap { display: flex; justify-content: flex-end; }
-.live { display: flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 600; background: rgba(20, 35, 26, 0.88); color: #fff; padding: 8px 14px; border-radius: 999px; white-space: nowrap; }
-.live i { width: 8px; height: 8px; border-radius: 50%; background: #5fd07a; box-shadow: 0 0 0 4px rgba(95, 208, 122, 0.25); }
-.live.done i { background: #e6cc8c; box-shadow: none; }
-.picker { display: flex; align-items: center; gap: 10px; margin-bottom: 14px; }
+.picker { display: flex; align-items: center; gap: 10px; margin-bottom: 14px; flex-wrap: wrap; }
+.picker select { max-width: min(420px, 100%); }
 .picker label { font-weight: 600; color: var(--ink-2); }
 .picker .note { margin-left: auto; }
 .note { font-size: 12.5px; color: var(--ink-2); }
@@ -178,7 +175,10 @@ tr.flag td { background: rgba(214, 170, 78, 0.14); }
 .panel h2 { display: flex; align-items: center; gap: 8px; margin-bottom: 4px; }
 
 /* Headcount: seat map */
-.hc { display: grid; grid-template-columns: minmax(0, 1fr) 400px; gap: 18px; align-items: start; }
+.hc { display: grid; grid-template-columns: minmax(0, 1fr); gap: 18px; align-items: start; }
+.hc .under { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 18px; align-items: start; }
+.notseated { max-height: 470px; overflow: auto; }
+.when { font-size: 13px; color: var(--ink-2); margin-top: 2px; }
 .stage { border-radius: 30px; padding: 20px 24px; display: flex; flex-direction: column; gap: 12px; }
 .stagehead { display: flex; align-items: flex-end; gap: 28px; flex-wrap: wrap; }
 .stagehead h2 { font-size: 22px; }
@@ -232,14 +232,40 @@ pre.mono { margin: 0; font-size: 12.5px; line-height: 1.55; padding: 10px 12px; 
 
 @media (max-width: 1180px) {
   .top { grid-template-columns: 1fr; justify-items: start; }
-  .livewrap { justify-content: flex-start; }
-  .hc, .inbox { grid-template-columns: 1fr; }
+  .layout { grid-template-columns: 1fr; }
+  .attention { order: -1; position: static; max-height: none; }
+  .hc, .inbox, .hc .under { grid-template-columns: 1fr; }
+  .thread.drawer { width: auto; left: 18px; }
   .tabs { flex-wrap: wrap; border-radius: 22px; }
 }
 @media (prefers-reduced-motion: reduce) {
   * { transition: none !important; }
 }
 
-/* Thread opened from a seat: stays in view, messages scroll, reply box always visible. */
-.hc .thread { position: sticky; top: 18px; max-height: calc(100vh - 36px); }
-.hc .thread .msgs { overflow-y: auto; flex: 1; min-height: 0; padding-right: 4px; }
+/* Thread opened from a seat or the sidebar: a drawer fixed to the right edge, always in view. */
+.thread.drawer {
+  position: fixed; top: 18px; right: 28px; bottom: 18px; width: 420px; z-index: 30;
+  background: rgba(250, 252, 249, 0.94);
+  box-shadow: inset 0 1px 0 #fff, 0 24px 60px rgba(20, 35, 26, 0.28);
+}
+.thread.drawer:focus { outline: none; }
+.thread.drawer .msgs { overflow-y: auto; flex: 1; min-height: 0; padding-right: 4px; }
+
+/* Layout: content + attention sidebar on every tab */
+.layout { display: grid; grid-template-columns: minmax(0, 1fr) 310px; gap: 18px; align-items: start; }
+.attention { position: sticky; top: 18px; border-radius: var(--r-lg); padding: 16px; display: flex; flex-direction: column; gap: 10px; max-height: calc(100vh - 36px); overflow: auto; }
+.attention h2 { display: flex; align-items: center; gap: 8px; font-size: 15px; }
+.attention h3 { font-size: 12.5px; color: var(--ink-2); margin-top: 6px; }
+.calm { font-size: 13px; }
+.att-item { padding: 12px; border-radius: var(--r-md); background: var(--glass-strong); border: 1px solid rgba(194, 42, 34, 0.28); display: flex; flex-direction: column; gap: 6px; }
+.att-item.vipitem { border-color: var(--brass); }
+.att-item strong { font-size: 13.5px; line-height: 1.35; }
+.att-meta { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; font-size: 11.5px; color: var(--ink-3); }
+.att-meta .vip { margin-left: 0; }
+.quote { font-size: 12.5px; color: var(--ink-2); font-style: italic; }
+.small { font-size: 12px; }
+.btn.sm { padding: 7px 12px; font-size: 12.5px; }
+.linkbtn { border: 0; background: none; font: 600 12.5px inherit; font-family: inherit; color: var(--basil); cursor: pointer; text-decoration: underline; text-underline-offset: 3px; padding: 4px; }
+.att-note { text-align: left; border: 1px solid transparent; background: rgba(255, 255, 255, 0.6); border-radius: var(--r-sm); padding: 8px 10px; font: inherit; color: var(--ink); cursor: pointer; display: flex; flex-direction: column; gap: 3px; }
+.att-note:hover { background: var(--glass-strong); }
+.att-note .t { font-size: 12.5px; }
