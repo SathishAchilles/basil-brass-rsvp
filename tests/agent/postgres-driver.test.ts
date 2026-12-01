@@ -65,4 +65,19 @@ describe.skipIf(!url)("Postgres driver against a real database", () => {
     const esc = await db.q<{ subject: string }>(`SELECT subject FROM messages WHERE event_id='EV-PG' AND subject LIKE '%ESCALATION%'`);
     expect(esc.map((m) => m.subject)).toEqual(["[EV-PG] ESCALATION [G003]"]);
   }, 120_000);
+
+  it("stores JSON columns as JSON objects and arrays, not as JSON-encoded strings", async () => {
+    const replies = await db.q<{ reading: unknown; kind: string }>(`SELECT reading, jsonb_typeof(reading) AS kind FROM messages WHERE event_id='EV-PG' AND direction='in' ORDER BY id`);
+    expect(replies.length).toBeGreaterThan(0);
+    for (const r of replies) {
+      expect(r.kind).toBe("object");
+      expect((r.reading as { status: string }).status).toMatch(/^(yes|no)$/);
+    }
+    const ev = await db.q<{ warnings: unknown; final_dietary: unknown; w: string; d: string }>(`SELECT warnings, final_dietary, jsonb_typeof(warnings) AS w, jsonb_typeof(final_dietary) AS d FROM events WHERE event_id='EV-PG'`);
+    expect(ev[0].w).toBe("array");
+    expect(Array.isArray(ev[0].warnings)).toBe(true);
+    expect(ev[0].d).toBe("object");
+    const log = await db.q<{ t: string }>(`SELECT jsonb_typeof(errors) AS t FROM upload_log`);
+    expect(log.every((l) => l.t === "array")).toBe(true);
+  }, 120_000);
 });

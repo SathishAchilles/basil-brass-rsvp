@@ -60,7 +60,22 @@ function postgresDriver(): Driver {
   gp.__bbPg ??= import("postgres").then((m) => {
     const url = process.env.DATABASE_URL;
     if (!url) throw new Error("DATABASE_URL is not set");
-    return m.default(url, { prepare: false, max: 3, idle_timeout: 20, connect_timeout: 15 }) as unknown as PgSql;
+    return m.default(url, {
+      prepare: false,
+      max: 3,
+      idle_timeout: 20,
+      connect_timeout: 15,
+      // The app passes JSON columns as JSON text (the same as for Neon and PGlite). The driver's default
+      // would JSON.stringify that text again and store a JSON string instead of an object.
+      types: {
+        json: {
+          to: 114,
+          from: [114, 3802],
+          serialize: (x: unknown) => (typeof x === "string" ? x : JSON.stringify(x)),
+          parse: (x: string) => JSON.parse(x),
+        },
+      },
+    }) as unknown as PgSql;
   });
   const schema = dbSchema();
   return {
