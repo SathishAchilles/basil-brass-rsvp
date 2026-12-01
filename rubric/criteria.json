@@ -2,62 +2,134 @@
   "case": "MESA T2 Mid-term Build: Basil & Brass Events (AI with Mihirr Sose)",
   "criteria": [
     {
-      "id": "R01", "kind": "R", "points": 10, "suites": ["unit", "e2e"],
+      "id": "R01",
+      "kind": "R",
+      "points": 10,
+      "suites": [
+        "unit",
+        "e2e"
+      ],
       "title": "Rejected file tells the host clearly and sends nothing to guests",
       "source": "If the file is incomplete or doesn't make sense (a missing sheet, an empty guest list, a guest with no email, an event with no host email), the host should be told clearly what's wrong, and nothing should go out to guests."
     },
     {
-      "id": "R02", "kind": "R", "points": 6, "suites": ["unit", "e2e"],
+      "id": "R02",
+      "kind": "R",
+      "points": 6,
+      "suites": [
+        "unit",
+        "e2e"
+      ],
       "title": "One invitation per guest asking attendance, plus-ones and dietary needs",
       "source": "Every guest is emailed once at the start and asked whether they are coming, whether they are bringing anyone and whether they have any dietary requirements."
     },
     {
-      "id": "R03", "kind": "R", "points": 10, "suites": ["unit"],
+      "id": "R03",
+      "kind": "R",
+      "points": 10,
+      "suites": [
+        "unit",
+        "e2e"
+      ],
       "title": "Reminders after the gap, at most two, none at or after close; window within two hours",
       "source": "Guests who don't reply get a reminder after the gap given for the event, and no more than two reminders in all. / When the window closes, which the owner expects within two hours of the upload ..."
     },
     {
-      "id": "R04", "kind": "R", "points": 10, "suites": ["unit"],
+      "id": "R04",
+      "kind": "R",
+      "points": 10,
+      "suites": [
+        "unit",
+        "e2e"
+      ],
       "title": "Declined or stop-contact guests are never emailed again",
       "source": "A guest who has declined is never emailed again, and neither is anyone who asks to be left alone."
     },
     {
-      "id": "R05", "kind": "R", "points": 8, "suites": ["unit"],
+      "id": "R05",
+      "kind": "R",
+      "points": 8,
+      "suites": [
+        "unit",
+        "e2e"
+      ],
       "title": "Maybe/unclear gets exactly one clarification; still unclear counts as not attending",
       "source": "A reply that says \"maybe\" or is otherwise unclear gets one clarifying email, and if it is still unclear after that, the guest is counted as not attending."
     },
     {
-      "id": "R06", "kind": "R", "points": 10, "suites": ["unit"],
+      "id": "R06",
+      "kind": "R",
+      "points": 10,
+      "suites": [
+        "unit",
+        "e2e"
+      ],
       "title": "Plus-ones take seats; seated people never exceed capacity",
       "source": "Anyone a guest brings takes a seat, so the venue capacity applies to guests and their plus-ones together. The venue can't hold more than its capacity."
     },
     {
-      "id": "R07", "kind": "R", "points": 10, "suites": ["unit", "e2e"],
+      "id": "R07",
+      "kind": "R",
+      "points": 10,
+      "suites": [
+        "unit",
+        "e2e"
+      ],
       "title": "Over capacity: VIPs first, then reply order; waitlisted guests are told",
       "source": "If more people want to come than there are seats, VIPs get their seats first, then the others in the order they replied, and everyone who doesn't fit is told clearly that they are on the waitlist."
     },
     {
-      "id": "R08", "kind": "R", "points": 8, "suites": ["unit", "e2e"],
+      "id": "R08",
+      "kind": "R",
+      "points": 8,
+      "suites": [
+        "unit",
+        "e2e"
+      ],
       "title": "Silent VIP at close: not counted, separate ESCALATION [Gxxx] email to the host",
       "source": "If a VIP hasn't replied by the time the window closes ... the VIP isn't counted in the headcount, and the host should hear about it straight away. / A VIP who hasn't replied is flagged to the host in a separate email with the subject ESCALATION [G004]."
     },
     {
-      "id": "R09", "kind": "R", "points": 12, "suites": ["unit", "e2e"],
+      "id": "R09",
+      "kind": "R",
+      "points": 12,
+      "suites": [
+        "unit",
+        "e2e"
+      ],
       "title": "Exactly one Final headcount email: exact guest lines, total, dietary counts",
       "source": "When the window closes ... the host gets one email with the subject Final headcount. It has one line per guest, in this form: G001 | ATTENDING | 2 ... Below the guest lines there is a total headcount including plus-ones, and a count of each dietary requirement."
     },
     {
-      "id": "R10", "kind": "R", "points": 5, "suites": ["unit"],
+      "id": "R10",
+      "kind": "R",
+      "points": 5,
+      "suites": [
+        "unit",
+        "e2e"
+      ],
       "title": "Every outbound subject starts with the event ID [EV-xx]",
       "source": "Every email the system sends should start its subject with the event ID, for example [EV-01], so that the host and the guests can find the thread."
     },
     {
-      "id": "R11", "kind": "R", "points": 5, "suites": ["unit"],
+      "id": "R11",
+      "kind": "R",
+      "points": 5,
+      "suites": [
+        "unit",
+        "e2e"
+      ],
       "title": "Email goes only to guests and the host, never the caterer",
       "source": "The system talks to guests and the host only. It never contacts the caterer."
     },
     {
-      "id": "R12", "kind": "D", "points": 6, "suites": ["unit"],
+      "id": "R12",
+      "kind": "D",
+      "points": 6,
+      "suites": [
+        "unit",
+        "e2e"
+      ],
       "title": "Guest text is data; Gemini outage falls back; repeated close/tick never double-sends",
       "source": "Design choice: lib/ai.ts READ_SYSTEM prompt and heuristicReading(); lib/agent.ts atomic claims (closeEvent, tick)."
     }

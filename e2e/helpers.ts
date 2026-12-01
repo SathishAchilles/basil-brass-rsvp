@@ -63,3 +63,32 @@ export async function openHeadcount(page: Page, eventId: string) {
   await page.locator("#event-pick").selectOption(eventId);
   await expect(page.locator(".stagehead small")).toHaveText(eventId);
 }
+
+/** Switch the fake Gemini server into (or out of) an outage. Always reset in afterEach. */
+export async function geminiDown(request: APIRequestContext, down: boolean) {
+  const res = await request.post("http://127.0.0.1:3319/mode", { data: { down } });
+  expect(res.ok()).toBe(true);
+}
+
+/** Open one thread in Mail threads ("G001" or "Host inbox") and return its messages. */
+export async function openThread(page: Page, eventId: string, who: string) {
+  await page.goto("/");
+  await openTab(page, "Mail threads");
+  await page.locator("#event-pick").selectOption(eventId);
+  const esc = who.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  await page.locator('nav[aria-label="Threads"] button').filter({ hasText: new RegExp(`^\\s*${esc}`) }).click();
+  await expect(page.locator(".thread h2")).toContainText(who === "Host inbox" ? "Host inbox" : who);
+  return page.locator(".msg");
+}
+
+/** Kinds of the messages shown in the open thread, in order, e.g. ["invitation", "reply", "reminder 1"]. */
+export async function threadKinds(page: Page) {
+  return page.locator(".msg .meta span:nth-child(3)").allInnerTexts();
+}
+
+/** Reply as the guest whose thread is open, through the reply box. */
+export async function replyInThread(page: Page, text: string) {
+  await page.getByRole("textbox").fill(text);
+  await page.getByRole("button", { name: "Send reply as guest" }).click();
+  await expect(page.locator(".msg.in").filter({ hasText: text }).last()).toBeVisible();
+}

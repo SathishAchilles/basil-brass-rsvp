@@ -34,7 +34,8 @@ export const tagsOf = (title: string) => [...new Set([...title.matchAll(TAG)].ma
 
 /**
  * A criterion earns its points only if it has at least one tagged test, every tagged test passed,
- * and every suite it expects evidence from produced results.
+ * every suite it expects evidence from produced results, and each of those suites has at least one
+ * passing test tagged with it (so "unit + e2e" means the criterion is proven both ways).
  */
 export function score(criteria: Criterion[], results: TestResult[], missingSuites: Suite[] = []): Report {
   const rows = criteria.map((c): CriterionScore => {
@@ -42,6 +43,7 @@ export function score(criteria: Criterion[], results: TestResult[], missingSuite
     const problems: string[] = [];
     for (const s of c.suites) if (missingSuites.includes(s)) problems.push(`no results from the ${s} suite`);
     if (mine.length === 0) problems.push("no evidence: no test is tagged " + `[${c.id}]`);
+    else for (const s of c.suites) if (!missingSuites.includes(s) && !mine.some((r) => r.suite === s)) problems.push(`no ${s} test is tagged [${c.id}]`);
     for (const r of mine) if (r.status !== "passed") problems.push(`${r.status.toUpperCase()} (${r.suite}): ${r.title}`);
     const passed = mine.filter((r) => r.status === "passed").length;
     return { criterion: c, earned: problems.length === 0 ? c.points : 0, passed, total: mine.length, problems };

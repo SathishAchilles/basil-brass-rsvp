@@ -12,5 +12,6 @@ test-results/
 playwright-report/
 AGENTS.md
 .next-e2e
+.next-e2e-gmail
 .next-gmail
 .env*

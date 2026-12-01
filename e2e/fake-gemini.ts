@@ -1,8 +1,10 @@
 // Local stand-in for the Gemini API used by the Playwright run. Same script as the unit tests.
+// POST /mode {"down": true} makes every call fail with 500 (a Gemini outage) until reset.
 import http from "node:http";
 import { respond } from "../tests/support/geminiScript";
 
 const port = Number(process.env.FAKE_GEMINI_PORT || 3319);
+let down = false;
 
 http
   .createServer((req, res) => {
@@ -18,6 +20,15 @@ http
         body = JSON.parse(raw || "{}");
       } catch {
         res.writeHead(400).end("bad json");
+        return;
+      }
+      if (req.method === "POST" && req.url === "/mode") {
+        down = !!(body as { down?: boolean }).down;
+        res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify({ down }));
+        return;
+      }
+      if (down) {
+        res.writeHead(500, { "Content-Type": "application/json" }).end(JSON.stringify({ error: { message: "scripted outage" } }));
         return;
       }
       const { status, json } = respond(body);

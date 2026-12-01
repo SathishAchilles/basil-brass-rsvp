@@ -116,8 +116,9 @@ Warnings that still run: extra columns, window not longer than the gap (no remin
 One-time setup: `npm install` and `npx playwright install chromium`. No database, Gemini key or Resend key is needed.
 
 * `tests/agent/*` drive `lib/agent.ts` end to end: upload, replies, reminders, close and host decisions run against an in-process Postgres (PGlite), a fake clock and a scripted Gemini (`tests/support/geminiScript.ts`). The outbox table is the evidence for what was emailed.
-* `e2e/*.spec.ts` run the real dashboard in Chromium against `next dev` on PGlite, a fake Gemini server (`e2e/fake-gemini.ts`) and a test-only route that moves an event's clock forward.
-* A test counts as evidence for a criterion when its title carries the tag, e.g. `[R04]`. A criterion earns its points only if it has at least one tagged test and all of them pass. The catalogue, with the case sentence behind each criterion, is in `rubric/criteria.json`.
+* `e2e/*.spec.ts` run the real dashboard in Chromium against `next dev` on PGlite, a fake Gemini server (`e2e/fake-gemini.ts`, which can also simulate an outage) and a test-only route that moves an event's clock forward. `e2e/rubric-criteria.spec.ts` proves every criterion clause on screen.
+* `e2e/gmail/*.spec.ts` (Playwright project `gmail`) run a second app server with `MAIL_DRIVER=gmail` against a fake Gmail (`e2e/fake-gmail.ts`): invitations sent and redirected, replies matched although Gmail rewrites the Message-ID, a reply in the inbox stopping a due reminder, retry after a temporary Gmail error, out-of-office ignored, and a reply received before the deadline counting after it. The config overrides every Google variable, so the real account in `.env.local` is never used.
+* A test counts as evidence for a criterion when its title carries the tag, e.g. `[R04]`. A criterion earns its points only if every suite it lists (all twelve list both unit and e2e) has at least one test tagged with it, and every tagged test passes. The catalogue, with the case sentence behind each criterion, is in `rubric/criteria.json`.
 
 | ID | Criterion | Points |
 |---|---|---|

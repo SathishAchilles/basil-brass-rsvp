@@ -29,6 +29,16 @@ describe("rubric scoring rule", () => {
     const r = score([C("R04", 10)], [T("[R04] a", "passed"), T("[R04] b", "skipped")]);
     expect(r.rows[0].earned).toBe(0);
   });
+  it("a criterion that lists a suite needs its own test in that suite, not just results from the suite", () => {
+    const r = score([C("R03", 10, ["unit", "e2e"]), C("R07", 10, ["unit", "e2e"])], [T("[R03] a", "passed"), T("[R07] a", "passed"), T("[R07] b", "passed", "e2e")]);
+    expect(r.rows.map((x) => x.earned)).toEqual([0, 10]);
+    expect(r.rows[0].problems).toEqual(["no e2e test is tagged [R03]"]);
+  });
+  it("a criterion that lists a suite needs its own test in that suite, not just results from the suite", () => {
+    const r = score([C("R03", 10, ["unit", "e2e"]), C("R07", 10, ["unit", "e2e"])], [T("[R03] a", "passed"), T("[R07] a", "passed"), T("[R07] b", "passed", "e2e")]);
+    expect(r.rows.map((x) => x.earned)).toEqual([0, 10]);
+    expect(r.rows[0].problems).toEqual(["no e2e test is tagged [R03]"]);
+  });
   it("a missing suite zeroes the criteria that expect evidence from it", () => {
     const r = score([C("R01", 10, ["unit", "e2e"]), C("R04", 10)], [T("[R01] a", "passed"), T("[R04] a", "passed")], ["e2e"]);
     expect(r.rows.map((x) => x.earned)).toEqual([0, 10]);

@@ -13,6 +13,8 @@ describe("rubric catalogue", () => {
       expect(c.title.length).toBeGreaterThan(10);
       expect(c.source.length).toBeGreaterThan(10);
       expect(c.suites.length).toBeGreaterThan(0);
+      // Every criterion is proven both by the agent's unit tests and through the browser.
+      expect([...c.suites].sort()).toEqual(["e2e", "unit"]);
     }
   });
 });

@@ -97,7 +97,7 @@ export class FakeGmail {
   }
 
   /** A reply arriving in the inbox, answering one of the sent mails. */
-  reply(o: { to: { id: string }; from: string; text: string; html?: string; extraHeaders?: Record<string, string>; inReplyTo?: string | null }) {
+  reply(o: { to: { id: string }; from: string; text: string; html?: string; extraHeaders?: Record<string, string>; inReplyTo?: string | null; at?: number }) {
     const orig = this.messages.find((m) => m.id === o.to.id)!;
     const id = this.nextId();
     const irt = o.inReplyTo === undefined ? orig.headers["message-id"] : o.inReplyTo;
@@ -105,7 +105,7 @@ export class FakeGmail {
       id,
       threadId: orig.threadId,
       labels: ["INBOX"],
-      internalDate: Date.now(),
+      internalDate: o.at ?? Date.now(),
       headers: { from: o.from, subject: "Re: " + decodeHeader(orig.headers["subject"]), ...(irt ? { "in-reply-to": irt, references: irt } : {}), ...(o.extraHeaders ?? {}) },
       text: o.text,
       html: o.html,
