@@ -9,6 +9,7 @@ test.describe("seat map", () => {
   test.beforeAll(async ({ request }) => {
     await deleteEvent(request, "EV-01");
     await deleteEvent(request, "EV-04");
+    await deleteEvent(request, "EV-05");
   });
 
   test("[R06][R07] the banquet table draws every seat, VIPs at the head, then reply order", async ({ page, request }) => {
@@ -59,5 +60,28 @@ test.describe("seat map", () => {
     await expect(page.locator('svg.map [aria-label="G002 Bhavna Shah, seat 1"]')).toHaveCount(1);
     await expect(page.getByRole("button", { name: "G001 · party of 11 held for your decision" })).toBeVisible();
     await expect(page.locator(".count b")).toHaveText("3");
+  });
+
+  test("[R06][R07] the large sample (120 seats) runs from the Upload dropdown as an open hall, VIPs in front", async ({ page, request }) => {
+    await page.goto("/");
+    await page.getByLabel("Sample file").selectOption("sample_large_hall.xlsx");
+    await page.getByRole("button", { name: "Run sample" }).click();
+    await expect(page.getByText("Started EV-05.")).toBeVisible();
+    await expect(page.getByText("Invitations are going out to 110 guests.")).toBeVisible();
+    await reply(request, "EV-05", "G050", "Yes, bringing 2 friends."); // early non-VIP reply
+    await reply(request, "EV-05", "G015", "Yes, coming with my wife."); // VIP replies later
+    await reply(request, "EV-05", "G001", "Yes, just me."); // VIP
+
+    await openTab(page, "Headcount");
+    await page.locator("#event-pick").selectOption("EV-05");
+    await expect(page.locator("svg.map [data-seat]")).toHaveCount(120);
+    await expect(page.locator("svg.map").getByText("Head of the hall")).toBeVisible();
+    await expect(page.locator(".count b")).toHaveText("6");
+    // VIP parties take the front seats in reply order among themselves, then G050.
+    await expect(page.locator('svg.map [data-seat="1"]')).toHaveAttribute("data-guest", "G015");
+    await expect(page.locator('svg.map [data-seat="3"]')).toHaveAttribute("data-guest", "G001");
+    await expect(page.locator('svg.map [data-guest="G050"]')).toHaveCount(3);
+    await expect(page.locator('svg.map [data-seat="4"]')).toHaveAttribute("data-guest", "G050");
+    await expect(page.locator("svg.map .vipzone")).toHaveCount(1);
   });
 });

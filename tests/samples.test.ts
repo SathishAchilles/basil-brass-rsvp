@@ -6,10 +6,18 @@ import { parseAndValidate } from "@/lib/core/readWorkbook";
 const load = (f: string) => fs.readFileSync(path.join(process.cwd(), "public", "samples", f));
 
 describe("shipped sample files", () => {
-  it.each(["sample_valid_dinner.xlsx", "sample_waitlist_demo.xlsx", "sample_vips_over_capacity.xlsx", "sample_party_over_4.xlsx"])("%s is valid", async (f) => {
+  it.each(["sample_valid_dinner.xlsx", "sample_waitlist_demo.xlsx", "sample_vips_over_capacity.xlsx", "sample_party_over_4.xlsx", "sample_large_hall.xlsx"])("%s is valid", async (f) => {
     const r = await parseAndValidate(load(f));
     expect(r.errors).toEqual([]);
     expect(r.ok).toBe(true);
+  });
+  it("large hall sample: 110 unique guests, 8 VIPs, capacity 120", async () => {
+    const r = await parseAndValidate(load("sample_large_hall.xlsx"));
+    expect(r.ok).toBe(true);
+    expect(r.event?.venue_capacity).toBe(120);
+    expect(r.guests).toHaveLength(110);
+    expect(r.guests!.filter((g) => g.vip)).toHaveLength(8);
+    expect(new Set(r.guests!.map((g) => g.email)).size).toBe(110);
   });
   it("vips-over-capacity sample warns", async () => {
     const r = await parseAndValidate(load("sample_vips_over_capacity.xlsx"));

@@ -26,6 +26,7 @@ const SAMPLES = [
   ["sample_waitlist_demo.xlsx", "Small venue (capacity 6): shows waitlisting"],
   ["sample_vips_over_capacity.xlsx", "VIPs alone exceed capacity"],
   ["sample_party_over_4.xlsx", "Includes guests likely to bring over 4 plus-ones"],
+  ["sample_large_hall.xlsx", "Large event: 110 guests, 8 VIPs, capacity 120 (open hall)"],
   ["bad_capacity.xlsx", "Invalid: venue_capacity is text"],
   ["bad_missing_sheet.xlsx", "Invalid: Event sheet missing"],
   ["bad_empty_guests.xlsx", "Invalid: Guests sheet has no rows"],
@@ -695,7 +696,7 @@ function HeadcountTab({ ev, alerts, messages, onChange }: { ev: EventView | null
           )}
           <section className="glass panel">
             <h3>Guest lines</h3>
-            <pre className="mono">{lines}</pre>
+            <pre className="mono" tabIndex={0} aria-label={`Guest lines, ${ev.lines.length} guests`}>{lines}</pre>
             <div className="diet">
               <b>Dietary (seated)</b>
               {Object.keys(ev.dietary ?? {}).length === 0 ? <span className="muted">None so far</span> : Object.entries(ev.dietary ?? {}).map(([k, n]) => <span key={k} className="chip">{k} {n}</span>)}
