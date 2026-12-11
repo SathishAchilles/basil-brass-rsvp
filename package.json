@@ -10,7 +10,8 @@
     "typecheck": "tsc --noEmit",
     "samples": "tsx scripts/make-samples.ts",
     "test:e2e": "playwright test",
-    "rubric": "tsx scripts/rubric.ts"
+    "rubric": "tsx scripts/rubric.ts",
+    "test:prod": "DEPLOY_URL=${DEPLOY_URL:-https://basil-brass-rsvp-zeta.vercel.app} playwright test -c playwright.deployed.config.ts"
   },
   "dependencies": {
     "@neondatabase/serverless": "^1.2.2",

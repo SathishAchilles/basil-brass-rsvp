@@ -10,6 +10,7 @@ next-env.d.ts
 .rubric/
 test-results/
 playwright-report/
+playwright-report-prod/
 AGENTS.md
 .next-e2e
 .next-e2e-gmail
