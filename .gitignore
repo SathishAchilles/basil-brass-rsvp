@@ -18,3 +18,4 @@ AGENTS.md
 .env*
 .next-demo
 demo/
+test-runs/

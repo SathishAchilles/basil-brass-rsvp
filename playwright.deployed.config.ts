@@ -16,7 +16,15 @@ export default defineConfig({
   fullyParallel: false,
   timeout: 120_000,
   expect: { timeout: 30_000 },
-  reporter: [["list"], ["html", { outputFolder: "playwright-report-prod", open: "never" }]],
+  // scripts/test-url.ts adds a JSON report (PW_JSON_OUT) for the Claude triage step.
+  reporter: [
+    ["list"],
+    ["html", { outputFolder: process.env.PW_HTML_OUT ?? "playwright-report-prod", open: "never" }],
+    ...(process.env.PW_JSON_OUT ? [["json", { outputFile: process.env.PW_JSON_OUT }] as ["json", { outputFile: string }]] : []),
+  ],
+  outputDir: process.env.PW_OUTPUT_DIR ?? "test-results",
+  // SKIP_SCHEDULED=1 leaves out the real-time scheduler checks (about 4 minutes of waiting).
+  testIgnore: process.env.SKIP_SCHEDULED === "1" ? ["**/zz-scheduled.spec.ts"] : [],
   globalSetup: "./e2e-deployed/global-setup.ts",
   globalTeardown: "./e2e-deployed/global-teardown.ts",
   use: {
@@ -25,5 +33,6 @@ export default defineConfig({
     screenshot: "only-on-failure",
     extraHTTPHeaders: process.env.VERCEL_BYPASS ? { "x-vercel-protection-bypass": process.env.VERCEL_BYPASS } : {},
   },
-  projects: [{ name: "chromium", use: { ...devices["Desktop Chrome"] } }],
+  // PW_CHANNEL=chrome drives the installed Google Chrome instead of bundled Chromium; PW_HEADED=1 shows it.
+  projects: [{ name: "chromium", use: { ...devices["Desktop Chrome"], channel: process.env.PW_CHANNEL || undefined, headless: process.env.PW_HEADED !== "1" } }],
 });

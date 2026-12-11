@@ -24,6 +24,7 @@ export default async function globalSetup(config: FullConfig) {
       throw new Error(`Mail safety check failed: probe invitation delivery = ${JSON.stringify(deliveries)}. This deployment may send real email; not running the suite.`);
     }
 
+    if (process.env.SKIP_SCHEDULED === "1") return;
     // Scheduled events. Guests are G001.. (see e2e/helpers eventFile for names).
     await upload(ctx, { id: SCHED.main, name: "Scheduler Supper", capacity: 4, guests: 8, vips: [1], gap: 1, window: 3 });
     await upload(ctx, { id: SCHED.short, name: "Short Window", capacity: 4, guests: 1, gap: 1, window: 2 });
