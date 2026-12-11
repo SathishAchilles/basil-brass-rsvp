@@ -1,5 +1,5 @@
 import { request as pwRequest, type APIRequestContext, type FullConfig } from "@playwright/test";
-import { emailReply, getState, gmailAccount, gmailAvailable, guestAddress, id, LIVE_NOTE, MOCK_NOTE, msgsOf, outboxDrained, reply, SCHED, upload, type Msg } from "./prod";
+import { cleanup, emailReply, getState, gmailAccount, gmailAvailable, guestAddress, id, msgsOf, noteAddress, noteIsMock, outboxDrained, receivedCopy, reply, SCHED, upload, type Msg } from "./prod";
 
 // Runs once before any spec.
 // 1. Mail gate: one probe invitation decides the mail mode.
@@ -38,6 +38,10 @@ export default async function globalSetup(config: FullConfig) {
     await reply(ctx, SCHED.main, "G008", "Yes, bringing my brother."); // changes mind:
     await reply(ctx, SCHED.main, "G008", "Sorry, plans changed, I can't come after all."); // declined
     for (const g of ["G001", "G002", "G003"]) await reply(ctx, SCHED.vipcap, g, "Yes, coming with my wife.");
+  } catch (e) {
+    // Playwright skips global teardown when setup fails: clean up whatever setup already created.
+    await cleanup(baseURL).catch(() => {});
+    throw e;
   } finally {
     await ctx.dispose();
   }
@@ -65,16 +69,16 @@ async function mailGate(ctx: APIRequestContext) {
     return;
   }
   if (!out.every((m) => m.delivery === "sent")) stop("the probe invitation was not delivered");
-  const mock = out.map((m) => m.delivery_note?.match(MOCK_NOTE)?.[1]);
-  if (mock.every((t) => t && t === mock[0])) {
+  // Read the address out of each delivery note, whatever this build's wording is.
+  const to = out.map((m) => noteAddress(m.delivery_note));
+  if (out.every((m, i) => noteIsMock(m.delivery_note) && to[i] && to[i] === to[0])) {
     process.env.MAIL_MODE = "gmail-mock";
-    process.env.MAIL_TO = mock[0]!;
+    process.env.MAIL_TO = to[0]!;
     return;
   }
   // Live: mail goes to the sheet's addresses. Safe only when those are the test inbox's own.
-  const live = out.map((m) => m.delivery_note?.match(LIVE_NOTE)?.[1]);
   if (!process.env.TEST_INBOX) stop("this deployment emails the addresses in the sheet, and the tests have no Gmail inbox of their own to use (set GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, GMAIL_REFRESH_TOKEN)");
-  if (!live.every((t, i) => t && t === out[i].to_addr && t === guestAddress(probe, 1))) stop("mail went somewhere other than the sheet's address");
+  if (!to.every((t, i) => t && t === out[i].to_addr?.toLowerCase() && t === guestAddress(probe, 1).toLowerCase())) stop("the delivery note names an address other than the sheet's");
   process.env.MAIL_MODE = "gmail-live";
 }
 
@@ -91,14 +95,18 @@ async function mailGate(ctx: APIRequestContext) {
 async function startMailEvent(ctx: APIRequestContext) {
   const ev = SCHED.mail;
   await outboxDrained(ctx, ev, 90_000); // invitations sent, so each has its Gmail thread and Message-ID
-  const s = await getState(ctx);
-  const inv = (g: string) => {
-    const m = msgsOf(s, ev, g).find((x) => x.kind === "invitation");
-    if (!m?.rfc_id) throw new Error(`${ev} ${g}: invitation has no Message-ID yet`);
-    return m;
-  };
-  await emailReply(inv("G001"), "Yes, I'll come with my sister. She is vegan.");
-  await emailReply(inv("G002"), "Sorry, can't make it, thanks.");
-  await emailReply(inv("G003"), "I am out of the office until Monday with limited access to email.", { auto: true });
-  await emailReply(inv("G005"), "Maybe, I'll know by Friday.");
+  // Wait until each invitation has arrived in the guest's inbox: the reply threads onto what arrived.
+  const inv: Record<string, Msg> = {};
+  for (const g of ["G001", "G002", "G003", "G005"]) {
+    for (let i = 0; i < 45 && !inv[g]; i++) {
+      const m = msgsOf(await getState(ctx), ev, g).find((x) => x.kind === "invitation" && x.delivery === "sent");
+      if (m && (await receivedCopy(m))?.headers["message-id"]) inv[g] = m;
+      else await new Promise((r) => setTimeout(r, 2000));
+    }
+    if (!inv[g]) throw new Error(`${ev} ${g}: the invitation did not arrive in the guest's inbox within 90 s`);
+  }
+  await emailReply(inv.G001, "Yes, I'll come with my sister. She is vegan.");
+  await emailReply(inv.G002, "Sorry, can't make it, thanks.");
+  await emailReply(inv.G003, "I am out of the office until Monday with limited access to email.", { auto: true });
+  await emailReply(inv.G005, "Maybe, I'll know by Friday.");
 }

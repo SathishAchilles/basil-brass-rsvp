@@ -34,6 +34,8 @@ export class FakeGmail {
   failList = false;
   /** Fail this many single-message reads with a 503 (a temporary Gmail error). */
   failGets = 0;
+  /** Make each send take this long, so concurrent outbox flushes overlap. */
+  sendDelayMs = 0;
   private seq = 0;
 
   private nextId() {
@@ -53,7 +55,10 @@ export class FakeGmail {
     const u = new URL(url);
     const path = u.pathname.replace("/gmail/v1/users/me", "");
     if (path === "/profile") return json({ emailAddress: ME });
-    if (path === "/messages/send" && init?.method === "POST") return this.send(JSON.parse(String(init.body)));
+    if (path === "/messages/send" && init?.method === "POST") {
+      if (this.sendDelayMs) await new Promise((r) => setTimeout(r, this.sendDelayMs));
+      return this.send(JSON.parse(String(init.body)));
+    }
     if (path === "/messages") {
       if (this.failList) return json({ error: { message: "backend error" } }, 500);
       const inbox = this.messages.filter((m) => m.labels.includes("INBOX")).reverse();

@@ -127,6 +127,12 @@ export const sendsMail = () => mailMode() !== "stored";
 export const mailTo = () => process.env.MAIL_TO ?? "";
 export const MOCK_NOTE = /^delivered to (\S+) \(mock\) via Gmail$/;
 export const LIVE_NOTE = /^delivered to (\S+) via Gmail$/;
+/**
+ * The address a delivery note says the mail went to, whatever the build's wording
+ * ("delivered to X via Gmail", "sent from Gmail to X", ...). Null when the note names none.
+ */
+export const noteAddress = (note: string | null | undefined) => (note ?? "").match(/[^\s<>()"',;:]+@[^\s<>()"',;:]+\.[a-z]{2,}/i)?.[0]?.toLowerCase() ?? null;
+export const noteIsMock = (note: string | null | undefined) => /\bmock\b/i.test(note ?? "");
 
 // Gmail access for the tests: read sent mail, and post guest replies into the app's inbox.
 // Uses the same Google account the deployment sends from. Credentials come from the environment
@@ -192,29 +198,54 @@ export async function gmailSearch(eventId: string): Promise<string[]> {
 }
 
 /**
+ * The copy of an app email that arrived in the recipient's inbox (the sheet address is a
+ * plus-address of the test inbox). Works whichever Gmail account the deployment sends from.
+ */
+export async function receivedCopy(m: Msg): Promise<GmailMsg | null> {
+  if (m.ext_id) {
+    const own = await gmailMessage(m.ext_id).catch(() => null); // same account: one message, SENT + INBOX
+    if (own && own.headers.subject === m.subject) return own;
+  }
+  if (!m.to_addr) return null;
+  const qs = new URLSearchParams({ q: `to:${m.to_addr} subject:"${m.subject.replace(/"/g, "")}" newer_than:1d`, maxResults: "5" });
+  const j = await gapi<{ messages?: { id: string }[] }>(`/messages?${qs}`);
+  for (const x of j.messages ?? []) {
+    const g = await gmailMessage(x.id);
+    if (g.headers.subject === m.subject && (g.headers.to ?? "").toLowerCase().includes(m.to_addr.toLowerCase())) return g;
+  }
+  return null;
+}
+
+/**
  * A guest's reply by email, as their mail client would send it: From the guest's sheet address,
  * "Re: <subject>", threaded with In-Reply-To onto the app's email, quoted history below. It lands
  * in the app's inbox, which the app polls about once a minute.
  */
 export async function emailReply(to: Msg, text: string, o: { auto?: boolean } = {}) {
   const me = await gmailAccount();
-  // The guest writes from the address in the sheet (a plus-address of this inbox) back to the agent.
-  const from = to.to_addr && to.to_addr.split("+")[0] === me.split("@")[0] && to.to_addr.endsWith("@" + me.split("@")[1]) ? to.to_addr : me;
+  // Reply as the guest's mail client would: to whoever sent the email that arrived, threaded on the
+  // Message-ID that arrived, From the guest's own sheet address (a plus-address of this inbox).
+  const got = await receivedCopy(to);
+  const sender = (got?.headers.from.match(/<([^>]+)>/)?.[1] ?? got?.headers.from ?? me).trim();
+  const msgId = got?.headers["message-id"] ?? to.rfc_id ?? null;
+  const ours = to.to_addr && to.to_addr.split("+")[0] === me.split("@")[0] && to.to_addr.endsWith("@" + me.split("@")[1]);
+  const from = ours ? to.to_addr! : me;
   const lines = [
     `From: ${from}`,
-    `To: ${me}`,
+    `To: ${sender}`,
     `Subject: Re: ${to.subject}`,
-    ...(to.rfc_id ? [`In-Reply-To: ${to.rfc_id}`, `References: ${to.rfc_id}`] : []),
+    ...(msgId ? [`In-Reply-To: ${msgId}`, `References: ${msgId}`] : []),
     ...(o.auto ? ["Auto-Submitted: auto-replied", "X-Autoreply: yes"] : []),
     "Content-Type: text/plain; charset=UTF-8",
     "",
     text,
     "",
-    `On ${new Date().toUTCString()}, Basil & Brass <${me}> wrote:`,
+    `On ${new Date().toUTCString()}, Basil & Brass <${sender}> wrote:`,
     ...to.body.split("\n").slice(0, 6).map((l) => "> " + l),
   ];
   const raw = Buffer.from(lines.join("\r\n")).toString("base64url");
-  return gapi<{ id: string; threadId: string }>("/messages/send", { method: "POST", body: JSON.stringify(to.ext_thread_id ? { raw, threadId: to.ext_thread_id } : { raw }) });
+  const threadId = got?.threadId ?? to.ext_thread_id;
+  return gapi<{ id: string; threadId: string }>("/messages/send", { method: "POST", body: JSON.stringify(threadId ? { raw, threadId } : { raw }) });
 }
 
 /** Wait until every outbound message of an event has left the outbox. */
@@ -233,6 +264,19 @@ export const outOf = (s: State, eventId: string, g: string | null, kind: string)
 /** Everything that must be true of one email the app sent, checked in Gmail itself. */
 export async function expectSentViaGmail(m: Msg, eventId: string) {
   expect(m.delivery, `${m.kind} ${m.guest_id ?? "host"}: ${m.delivery_note}`).toBe("sent");
+  if (mailMode() === "gmail-live") {
+    // Sent to exactly the address in the sheet, and it arrived in that address's inbox.
+    expect(noteAddress(m.delivery_note), `delivery note: ${m.delivery_note}`).toBe(m.to_addr?.toLowerCase());
+    const g = await receivedCopy(m);
+    expect(g, `${m.kind} ${m.guest_id ?? "host"}: arrived at ${m.to_addr}`).not.toBeNull();
+    expect(g!.labelIds, "arrived in the recipient's inbox").toContain("INBOX");
+    expect((g!.headers.to ?? "").toLowerCase(), "addressed as in the sheet").toContain(m.to_addr!.toLowerCase());
+    expect(g!.headers.subject).toBe(m.subject);
+    expect(g!.headers.subject.startsWith(`[${eventId}]`)).toBe(true);
+    expect(g!.body).not.toContain("[MOCK MODE]");
+    expect(g!.body.replace(/\r\n/g, "\n")).toContain(m.body.split("\n")[0]);
+    return g!;
+  }
   expect(m.ext_id, "Gmail message id").toBeTruthy();
   const g = await gmailMessage(m.ext_id!);
   expect(g.labelIds).toContain("SENT");
@@ -240,18 +284,15 @@ export async function expectSentViaGmail(m: Msg, eventId: string) {
   expect(g.headers.from).toContain("Basil & Brass");
   expect(g.headers.subject).toBe(m.subject);
   expect(g.headers.subject.startsWith(`[${eventId}]`)).toBe(true);
-  if (mailMode() === "gmail-live") {
-    // Sent to exactly the address in the sheet, and it arrived (the test inbox receives it).
-    expect(m.delivery_note?.match(LIVE_NOTE)?.[1]).toBe(m.to_addr);
-    expect(g.headers.to, "goes to the address in the sheet").toBe(m.to_addr);
-    if (m.to_addr?.startsWith(inbox().split("@")[0] + "+")) expect(g.labelIds, "arrived in the recipient's inbox").toContain("INBOX");
-    expect(g.body).not.toContain("[MOCK MODE]");
-  } else {
-    expect(m.delivery_note).toMatch(MOCK_NOTE);
-    expect(g.headers.to, "goes only to the redirect inbox").toBe(mailTo());
-    expect(g.body).toContain(`[MOCK MODE] Intended recipient: ${m.to_addr}`);
-    expect(g.body).toContain(`[Event ${eventId} | ${m.guest_id ? `guest ${m.guest_id}` : "host"} | ${m.kind}]`);
-  }
+  expect(noteIsMock(m.delivery_note), `delivery note: ${m.delivery_note}`).toBe(true);
+  expect(g.headers.to, "goes only to the redirect inbox").toBe(mailTo());
+  expect(g.body).toContain(`[MOCK MODE] Intended recipient: ${m.to_addr}`);
+  expect(g.body).toContain(`[Event ${eventId} | ${m.guest_id ? `guest ${m.guest_id}` : "host"} | ${m.kind}]`);
   expect(g.body.replace(/\r\n/g, "\n")).toContain(m.body.split("\n")[0]);
   return g;
+}
+
+/** The Message-ID of an app email as it arrived: what a guest's reply threads onto. */
+export async function arrivedMessageId(m: Msg): Promise<string | null> {
+  return (await receivedCopy(m))?.headers["message-id"] ?? null;
 }

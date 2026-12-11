@@ -1,6 +1,6 @@
 import { test, expect } from "@playwright/test";
 import { openEvent, openSection, openThread, threadKinds } from "../e2e/helpers";
-import { eventOf, expectSentViaGmail, guestAddress, hostAddress, getState, gmailAvailable, gmailMessage, gmailSearch, isOurs, kindsOf, LIVE_NOTE, mailMode, mailTo, MOCK_NOTE, sendsMail, msgsOf, outboxDrained, outOf, reply, SCHED, type State } from "./prod";
+import { eventOf, expectSentViaGmail, guestAddress, hostAddress, getState, gmailAvailable, gmailMessage, gmailSearch, isOurs, kindsOf, mailMode, receivedCopy, mailTo, noteAddress, noteIsMock, sendsMail, msgsOf, outboxDrained, outOf, reply, SCHED, type State } from "./prod";
 
 // Scheduled behaviour on production, on the real clock. Global setup created the events with a
 // 1-minute gap and a 2- or 3-minute window, and pg_cron calls /api/tick every 30 s. Nothing here
@@ -204,13 +204,13 @@ test.describe("scheduled (pg_cron, real time)", () => {
         expect(m.delivery, what).toBe("not_delivered");
       } else if (mailMode() === "gmail-mock") {
         expect(m.delivery, `${what}: ${m.delivery_note}`).toBe("sent");
-        expect(m.delivery_note?.match(MOCK_NOTE)?.[1], what).toBe(mailTo());
+        expect(noteIsMock(m.delivery_note) && noteAddress(m.delivery_note), what).toBe(mailTo());
       } else {
         // Live: delivered to exactly the address the sheet gave this guest or host, nobody else.
         expect(m.delivery, `${what}: ${m.delivery_note}`).toBe("sent");
         const sheet = m.guest_id ? guestAddress(m.event_id, m.guest_id) : hostAddress(m.event_id);
         expect(m.to_addr, what).toBe(sheet);
-        expect(m.delivery_note?.match(LIVE_NOTE)?.[1], what).toBe(sheet);
+        expect(noteAddress(m.delivery_note), `${what}: ${m.delivery_note}`).toBe(sheet.toLowerCase());
       }
     }
   });
@@ -256,12 +256,17 @@ test.describe("scheduled email through Gmail", () => {
     await outboxDrained(request, E);
     const s = await getState(request);
     const sent = msgsOf(s, E).filter((m) => m.direction === "out");
-    const ids = sent.map((m) => m.ext_id);
-    expect(new Set(ids).size, "each email has its own Gmail message").toBe(ids.length);
+    // Each recorded email has its own copy in the mailbox (the sender's, or the recipient's inbox in live mode).
+    const copies: string[] = [];
+    for (const m of sent) {
+      const c = await receivedCopy(m);
+      expect(c, `${m.kind} ${m.guest_id ?? "host"} is in Gmail`).not.toBeNull();
+      copies.push(c!.id);
+    }
+    expect(new Set(copies).size, "each email has its own Gmail message").toBe(copies.length);
     const inGmail = await gmailSearch(E);
-    for (const id of ids) expect(inGmail, `Gmail has ${id}`).toContain(id);
     // Every other Gmail message on this event is a guest's reply ("Re: ..."), never a second copy.
-    const extra = inGmail.filter((id) => !ids.includes(id));
+    const extra = inGmail.filter((id) => !copies.includes(id));
     for (const id of extra) expect((await gmailMessage(id)).headers.subject).toMatch(/^Re: /);
     expect(extra.length).toBe(5); // G001, G002, G003 (auto-reply), G005 twice
   });

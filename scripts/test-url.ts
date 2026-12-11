@@ -88,7 +88,8 @@ async function preflight(url: string): Promise<Check[]> {
   try {
     const r = await get("/api/state");
     state = r.ok ? await r.json() : null;
-    const looks = !!state && Array.isArray(state.events) && "scheduler" in state;
+    // Older builds have no scheduler heartbeat; events + messages is enough to know it is this app.
+    const looks = !!state && Array.isArray(state.events) && Array.isArray((state as { messages?: unknown }).messages);
     checks.push({ name: "is the RSVP agent", ok: looks, fatal: !looks, detail: looks ? `/api/state answers; ${state!.events!.length} event(s) live` : `/api/state HTTP ${r.status}: not this app` });
     if (!looks) return checks;
   } catch (e) {
@@ -106,7 +107,7 @@ async function preflight(url: string): Promise<Check[]> {
   checks.push({
     name: "scheduler alive",
     ok: age !== null && age < 120,
-    detail: age === null ? "never ran: the scheduled tests will time out" : `last tick ${age}s ago by ${s!.source}${age >= 120 ? " (stale: scheduled tests will fail)" : ""}`,
+    detail: !("scheduler" in state!) ? "this build reports no scheduler heartbeat (older version): heartbeat checks will fail; reminders may still run" : age === null ? "never ran: the scheduled tests will time out" : `last tick ${age}s ago by ${s!.source}${age >= 120 ? " (stale: scheduled tests will fail)" : ""}`,
   });
   return checks;
 }

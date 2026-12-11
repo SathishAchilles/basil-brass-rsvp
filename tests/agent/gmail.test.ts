@@ -232,3 +232,33 @@ describe("Gmail message helpers", () => {
   });
 });
 
+describe("Gmail outbox under concurrency", () => {
+  beforeEach(async () => {
+    await beforeEachAgent();
+    gmail = new FakeGmail();
+    installFakeGemini(gmail.handler);
+    resetGmailForTests();
+    resetInboxPollForTests();
+  });
+  afterEach(() => {
+    clearGmailEnv();
+    afterEachAgent();
+  });
+
+  it("two outbox flushes at once still send a guest's emails in order, each threaded onto the one before", async () => {
+    await start(1);
+    const { enqueue } = await import("@/lib/email");
+    for (const kind of ["reply_received", "clarification", "reminder_1"]) {
+      await enqueue({ event_id: "EV-01", guest_id: "G001", kind, to: emailOf("G001"), subject: `[EV-01] ${kind}`, body: kind });
+    }
+    gmail.sendDelayMs = 150; // each send is slow, so the two flushes overlap
+    await Promise.all([flushOutbox(10_000), flushOutbox(10_000)]);
+    const out = (await outbox("EV-01")).filter((m) => m.guest_id === "G001");
+    expect(out.map((m) => m.delivery)).toEqual(["sent", "sent", "sent", "sent"]);
+    // Gmail received them in order, and each one's In-Reply-To is the previous one's stored Message-ID.
+    expect(gmail.sent.map((s) => s.subject)).toEqual([out[0].subject, "[EV-01] reply_received", "[EV-01] clarification", "[EV-01] reminder_1"]);
+    for (let i = 1; i < out.length; i++) {
+      expect(gmail.sent[i].headers["in-reply-to"], out[i].kind).toBe(out[i - 1].rfc_id);
+    }
+  });
+});
