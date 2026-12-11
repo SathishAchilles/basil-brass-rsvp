@@ -1,5 +1,5 @@
 import { request as pwRequest, type APIRequestContext, type FullConfig } from "@playwright/test";
-import { cleanup, emailReply, getState, gmailAccount, gmailAvailable, guestAddress, id, msgsOf, noteAddress, noteIsMock, outboxDrained, receivedCopy, reply, SCHED, upload, type Msg } from "./prod";
+import { cleanup, emailReply, replyAs, sweepStale, getState, gmailAccount, gmailAvailable, guestAddress, id, msgsOf, noteAddress, noteIsMock, outboxDrained, receivedCopy, SCHED, upload, type Msg } from "./prod";
 
 // Runs once before any spec.
 // 1. Mail gate: one probe invitation decides the mail mode.
@@ -17,27 +17,39 @@ export default async function globalSetup(config: FullConfig) {
   const ctx = await pwRequest.newContext({ baseURL });
   try {
     await mailGate(ctx);
+    await sweepStale(ctx); // events from an earlier run that was killed before its teardown
     if (process.env.SKIP_SCHEDULED === "1") return;
 
-    // The MAIL event first: its emailed decline must be in the inbox before reminder 1 (1 minute).
+    // The MAIL event first: its emailed decline must be in the inbox before reminder 1 (2 minutes).
     if (process.env.MAIL_MODE !== "stored" && gmailAvailable()) {
-      await upload(ctx, { id: SCHED.mail, name: "Inbox Dinner", capacity: 4, guests: 5, vips: [4], gap: 1, window: 4 });
+      await upload(ctx, { id: SCHED.mail, name: "Inbox Dinner", capacity: 4, guests: 5, vips: [4], gap: 2, window: 6 });
       await startMailEvent(ctx);
     }
-    // Scheduled events. Guests are G001.. (see e2e/helpers eventFile for names).
-    await upload(ctx, { id: SCHED.main, name: "Scheduler Supper", capacity: 4, guests: 8, vips: [1], gap: 1, window: 3 });
+    // Scheduled events. Guests are G001.. (see prod.ts eventFile for names). Every reply's reading
+    // is checked here, so a misread fails setup by name instead of skewing the headcount later.
+    await upload(ctx, { id: SCHED.main, name: "Scheduler Supper", capacity: 4, guests: 10, vips: [1], gap: 2, window: 8 });
     await upload(ctx, { id: SCHED.short, name: "Short Window", capacity: 4, guests: 1, gap: 1, window: 2 });
-    await upload(ctx, { id: SCHED.vipcap, name: "VIP Crush", capacity: 2, guests: 3, vips: [1, 2, 3], gap: 1, window: 3 });
-    // G001 (VIP) and G002 stay silent. Seating order is the order of clear replies.
-    await reply(ctx, SCHED.main, "G003", "Yes, coming with my wife."); // 2 seats
-    await reply(ctx, SCHED.main, "G004", "Yes, bringing 2 friends."); // 3 seats: only 2 left, waitlisted
-    await reply(ctx, SCHED.main, "G005", "Sorry, I can't make it."); // declined
-    await reply(ctx, SCHED.main, "G006", "Yes, just me."); // 1 seat
-    await reply(ctx, SCHED.main, "G007", "Maybe, depends on work."); // one clarification...
-    await reply(ctx, SCHED.main, "G007", "Hmm, what's the dress code?"); // ...still unclear: not attending
-    await reply(ctx, SCHED.main, "G008", "Yes, bringing my brother."); // changes mind:
-    await reply(ctx, SCHED.main, "G008", "Sorry, plans changed, I can't come after all."); // declined
-    for (const g of ["G001", "G002", "G003"]) await reply(ctx, SCHED.vipcap, g, "Yes, coming with my wife.");
+    await upload(ctx, { id: SCHED.vipcap, name: "VIP Crush", capacity: 2, guests: 4, vips: [1, 2, 3], gap: 2, window: 4 });
+    const M = SCHED.main;
+    // SCH (capacity 4). G001 (VIP) and G002 stay silent. The yes replies arrive in a different order
+    // from the sheet, so reply order and sheet order give different seatings:
+    //   reply order (right):  G006 1 + G004 3 = 4, exactly full; G003 (2) waitlisted
+    //   sheet order (wrong):  G003 2, G004 (3) does not fit, G006 1 = 3
+    await replyAs(ctx, M, "G006", "Yes, just me. I'm vegetarian.", { status: ["yes"], plus: 0 });
+    await replyAs(ctx, M, "G004", "Yes, bringing 2 friends. All three of us are vegan.", { status: ["yes"], plus: 2 });
+    await replyAs(ctx, M, "G003", "Yes, coming with my wife.", { status: ["yes"], plus: 1 });
+    await replyAs(ctx, M, "G005", "Sorry, I can't make it.", { status: ["no"] });
+    await replyAs(ctx, M, "G007", "Maybe, depends on work.", { status: ["maybe", "unclear"] }); // one clarification...
+    await replyAs(ctx, M, "G007", "Hmm, what's the dress code?", { status: ["maybe", "unclear"] }); // ...still unclear
+    await replyAs(ctx, M, "G008", "Yes, bringing my brother.", { status: ["yes"], plus: 1 }); // changes mind:
+    await replyAs(ctx, M, "G008", "Sorry, plans changed, I can't come after all.", { status: ["no"] });
+    await replyAs(ctx, M, "G009", "Please stop emailing me. Remove me from this list.", { status: ["stop_contact", "no"] });
+    await replyAs(ctx, M, "G010", "Yes, just me.", { status: ["yes"], plus: 0 }); // yes, then asks to be left alone
+    await replyAs(ctx, M, "G010", "Actually, please stop emailing me about this event.", { status: ["stop_contact", "no"] });
+    // VIPCAP (capacity 2). The non-VIP G004 replies first; then three VIP couples. VIPs come first:
+    // G001's couple takes both seats; G002, G003 and G004 are waitlisted and told so.
+    await replyAs(ctx, SCHED.vipcap, "G004", "Yes, just me.", { status: ["yes"], plus: 0 });
+    for (const g of ["G001", "G002", "G003"]) await replyAs(ctx, SCHED.vipcap, g, "Yes, coming with my wife.", { status: ["yes"], plus: 1 });
   } catch (e) {
     // Playwright skips global teardown when setup fails: clean up whatever setup already created.
     await cleanup(baseURL).catch(() => {});
@@ -83,7 +95,7 @@ async function mailGate(ctx: APIRequestContext) {
 }
 
 /**
- * MAIL event (gap 1, window 4, capacity 4, VIP G004). Guests answer by email through Gmail, each
+ * MAIL event (gap 2, window 6, capacity 4, VIP G004). Guests answer by email through Gmail, each
  * From their own sheet address:
  *   G001 "Yes, I'll come with my sister. She is vegan."  -> read from the inbox, seated with 2
  *   G002 "Sorry, can't make it, thanks."                -> declined, no reminders

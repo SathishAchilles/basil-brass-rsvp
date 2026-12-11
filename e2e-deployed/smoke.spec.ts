@@ -1,13 +1,13 @@
 import { test, expect } from "@playwright/test";
 import AxeBuilder from "@axe-core/playwright";
 import { gotoNew, openEvent, openThread } from "../e2e/helpers";
-import { eventFile, hostAddress } from "./prod";
+import { eventFile, hostAddress, id } from "./prod";
 
 // End to end against the live deployment, on a throwaway event that is deleted afterwards.
 test.describe.configure({ mode: "serial" });
-const stamp = process.env.SMOKE_STAMP!;
-const EV = `EV-SMOKE-${stamp}`;
-const BAD = `EV-SMOKEBAD-${stamp}`;
+// Stamped like every other id, so global teardown removes them even if afterAll does not run.
+const EV = id("SMOKE");
+const BAD = id("SMOKEBAD");
 
 test.describe("deployed app", () => {
   test.afterAll(async ({ request }) => {

@@ -28,7 +28,7 @@ const inbound = async (request: import("@playwright/test").APIRequestContext, g:
 };
 
 test.describe("email through Gmail", () => {
-  test("every invitation went out through Gmail to the address in the sheet (or, in redirect mode, the redirect inbox)", async ({ request }) => {
+  test("[R02][R10][R11] every invitation went out through Gmail to the address in the sheet (or, in redirect mode, the redirect inbox)", async ({ request }) => {
     await outboxDrained(request, EV);
     const s = await getState(request);
     const inv = msgsOf(s, EV).filter((m) => m.kind === "invitation");
@@ -42,7 +42,7 @@ test.describe("email through Gmail", () => {
     expect(vip).toBe(`[${EV}] A personal invitation to Inbox Dinner`);
   });
 
-  test("a yes sent by email is read from the inbox, understood, acknowledged in the same thread and seated", async ({ page, request }) => {
+  test("[R06] a yes sent by email is read from the inbox, understood, acknowledged in the same thread and seated", async ({ page, request }) => {
     const [r] = await inbound(request, "G001");
     expect(r.body).toBe("Yes, I'll come with my sister. She is vegan."); // quoted history stripped
     expect(r.reading?.status).toBe("yes");
@@ -59,7 +59,7 @@ test.describe("email through Gmail", () => {
     await expect(page.locator('svg.map [data-guest="G001"]')).toHaveCount(2);
   });
 
-  test("a no sent by email declines the guest, and that guest gets nothing more, not even a reminder", async ({ request }) => {
+  test("[R04] a no sent by email declines the guest, and that guest gets nothing more, not even a reminder", async ({ request }) => {
     const [r] = await inbound(request, "G002");
     expect(r.reading?.status).toBe("no");
     // Reminder 1 went to the silent guests: by then G002's decline had been read.
@@ -69,7 +69,7 @@ test.describe("email through Gmail", () => {
     expect(eventOf(s, EV)!.guests.find((g) => g.guest_id === "G002")!.status).toBe("DECLINED");
   });
 
-  test("an out-of-office auto-reply is ignored: the guest stays silent and is reminded in the same thread", async ({ request }) => {
+  test("[R03][R12] an out-of-office auto-reply is ignored: the guest stays silent and is reminded in the same thread", async ({ request }) => {
     await expect.poll(async () => out(await getState(request), "G003", "reminder_1")[0]?.delivery, POLL).toBe("sent");
     const s = await getState(request);
     expect(msgsOf(s, EV, "G003").filter((m) => m.direction === "in"), "auto-reply not recorded as an answer").toEqual([]);
@@ -78,7 +78,7 @@ test.describe("email through Gmail", () => {
     expect(r1.headers["in-reply-to"]).toBe(await arrivedMessageId(out(s, "G003", "invitation")[0]));
   });
 
-  test("a maybe by email gets one clarification email; answering that email seats the guest", async ({ page, request }) => {
+  test("[R05] a maybe by email gets one clarification email; answering that email seats the guest", async ({ page, request }) => {
     const [first] = await inbound(request, "G005");
     expect(["maybe", "unclear"]).toContain(first.reading?.status);
     await expect.poll(async () => out(await getState(request), "G005", "clarification")[0]?.delivery, POLL).toBe("sent");
@@ -97,7 +97,7 @@ test.describe("email through Gmail", () => {
     await expect(page.locator('svg.map [data-guest="G005"]')).toHaveCount(1);
   });
 
-  test("the silent VIP's heads-up reaches the host's inbox through Gmail", async ({ request }) => {
+  test("[R08] the silent VIP's heads-up reaches the host's inbox through Gmail", async ({ request }) => {
     await expect.poll(async () => msgsOf(await getState(request), EV, null).find((m) => m.subject.includes("VIP heads-up"))?.delivery, POLL).toBe("sent");
     const m = msgsOf(await getState(request), EV, null).find((x) => x.subject.includes("VIP heads-up"))!;
     expect(m.to_addr).toBe(hostAddress(EV));

@@ -48,7 +48,7 @@ test.describe("upload", () => {
     expect(await chooser).toBeTruthy();
   });
 
-  test("a valid file chosen in the file picker starts the event and opens its page", async ({ page, request }) => {
+  test("[R02][R10] a valid file chosen in the file picker starts the event, and each guest gets one invitation asking all three questions", async ({ page, request }) => {
     const EV = id("UP");
     await gotoNew(page);
     const chooser = page.waitForEvent("filechooser");
@@ -59,7 +59,16 @@ test.describe("upload", () => {
     const s = await getState(request);
     const inv = msgsOf(s, EV).filter((m) => m.kind === "invitation");
     expect(inv.map((m) => m.guest_id).sort()).toEqual(["G001", "G002", "G003", "G004", "G005"]);
-    for (const m of inv) expect(m.to_addr, "each invitation is addressed as in the sheet").toBe(guestAddress(EV, m.guest_id!));
+    for (const m of inv) {
+      expect(m.to_addr, "each invitation is addressed as in the sheet").toBe(guestAddress(EV, m.guest_id!));
+      // [R02] it asks all three things: coming? bringing anyone (how many)? dietary needs?
+      expect(m.body, `${m.guest_id} asks if they are coming`).toMatch(/Are you coming\?/);
+      expect(m.body, `${m.guest_id} asks about plus-ones`).toMatch(/bringing anyone\?.*how many/is);
+      expect(m.body, `${m.guest_id} asks about dietary needs`).toMatch(/dietary requirements/i);
+      expect(m.subject.startsWith(`[${EV}]`)).toBe(true);
+    }
+    expect(inv.find((m) => m.guest_id === "G003")!.subject).toBe(`[${EV}] A personal invitation to Upload Dinner`); // the VIP
+    expect(inv.find((m) => m.guest_id === "G001")!.subject).toBe(`[${EV}] You're invited: Upload Dinner`);
     await openTab(page, "Uploads");
     await expect(page.getByRole("region", { name: `${EV}.xlsx` })).toContainText("Started");
   });
@@ -88,7 +97,7 @@ test.describe("upload", () => {
     await expect(page.getByRole("status").filter({ hasText: `Started ${EV}.` }).locator(".warnbox")).toContainText("only one reminder will go out");
   });
 
-  test("an RSVP window of 121 minutes is rejected; 120 is accepted", async ({ page, request }) => {
+  test("[R03] an RSVP window of 121 minutes is rejected; 120 is accepted", async ({ page, request }) => {
     const EV = id("WIN");
     await expectRejected(page, await eventFile({ id: EV, name: "Long Window", capacity: 4, guests: 1, window: 121 }), 'rsvp_window_minutes (Event, row 2): got "121"');
     await noGuestMail(request, EV);
@@ -97,7 +106,7 @@ test.describe("upload", () => {
     await expect(page.getByText(`Started ${EV}.`)).toBeVisible();
   });
 
-  test("a non-number capacity is rejected and the host gets a File rejected email", async ({ page, request }) => {
+  test("[R01] a non-number capacity is rejected and the host gets a File rejected email naming the error", async ({ page, request }) => {
     const EV = id("BADCAP");
     await expectRejected(page, await workbook({ Guests: [GUEST_HEAD, ["G001", "Asha Rao", "asha@example.com", "No"]], Event: [EVENT_HEAD, eventRow(EV, { venue_capacity: "lots" })] }, `${EV}.xlsx`),
       'venue_capacity (Event, row 2): got "lots", expected a whole number of 1 or more', "The host has been emailed.");
@@ -106,9 +115,30 @@ test.describe("upload", () => {
     expect(rejected).toHaveLength(1);
     expect(rejected[0].to_addr).toBe(hostAddress(EV)); // the host address from the rejected sheet
     expect(rejected[0].subject).toBe(`[${EV}] File rejected`);
+    // [R01] the host is told clearly what is wrong: the email names the field, row and value.
+    expect(rejected[0].body).toContain('venue_capacity (Event, row 2): got "lots"');
   });
 
-  test("zero and negative numbers, a bad host email and a space in the event id are each named", async ({ page, request }) => {
+  test("[R01] a guest with no email is rejected by row; the host's email names it and nothing goes to any guest", async ({ page, request }) => {
+    const EV = id("NOMAIL");
+    await expectRejected(page, await workbook({ Guests: [GUEST_HEAD, ["G001", "Asha Rao", "asha@example.com", "No"], ["G002", "Bina Das", null, "No"]], Event: [EVENT_HEAD, eventRow(EV)] }, `${EV}.xlsx`),
+      'email (Guests, row 3): got ""', "The host has been emailed.");
+    await noGuestMail(request, EV);
+    const rejected = msgsOf(await getState(request), EV).filter((m) => m.kind === "file_rejected");
+    expect(rejected).toHaveLength(1);
+    expect(rejected[0].to_addr).toBe(hostAddress(EV));
+    expect(rejected[0].body).toContain('email (Guests, row 3): got ""');
+  });
+
+  test("[R01] an event with no host email is rejected on screen; with no address to write to, no email goes anywhere", async ({ page, request }) => {
+    const EV = id("NOHOST");
+    await expectRejected(page, await workbook({ Guests: [GUEST_HEAD, ["G001", "Asha Rao", "asha@example.com", "No"]], Event: [EVENT_HEAD, eventRow(EV, { host_email: "" })] }, `${EV}.xlsx`),
+      'host_email (Event, row 2): got ""');
+    await noGuestMail(request, EV);
+    expect(msgsOf(await getState(request), EV)).toEqual([]);
+  });
+
+  test("[R01] zero and negative numbers and a malformed host email are each named", async ({ page, request }) => {
     const EV = id("BADEV");
     await expectRejected(page, await workbook({ Guests: [GUEST_HEAD, ["G001", "Asha Rao", "asha@example.com", "No"]], Event: [EVENT_HEAD, eventRow(EV, { venue_capacity: 0, reminder_gap_minutes: -5, host_email: "not-an-email" })] }, `${EV}.xlsx`),
       'venue_capacity (Event, row 2): got "0"', 'reminder_gap_minutes (Event, row 2): got "-5"', 'host_email (Event, row 2): got "not-an-email"');
@@ -117,7 +147,7 @@ test.describe("upload", () => {
     expect(msgsOf(await getState(request), EV).filter((m) => m.kind === "file_rejected")).toEqual([]);
   });
 
-  test("guest rows: duplicate ids, duplicate emails, a bad email, a blank name and a bad VIP value are each named by row", async ({ page, request }) => {
+  test("[R01] guest rows: duplicate ids, duplicate emails, a bad email, a blank name and a bad VIP value are each named by row", async ({ page, request }) => {
     const EV = id("BADGU");
     await expectRejected(page, await workbook({
       Guests: [GUEST_HEAD,
@@ -133,7 +163,7 @@ test.describe("upload", () => {
     await noGuestMail(request, EV);
   });
 
-  test("a Guests sheet with no rows, a missing Guests sheet, and a missing header are rejected", async ({ page, request }) => {
+  test("[R01] an empty guest list, a missing Guests sheet, and a missing header are rejected", async ({ page, request }) => {
     const E1 = id("NOROWS");
     await expectRejected(page, await workbook({ Guests: [GUEST_HEAD], Event: [EVENT_HEAD, eventRow(E1)] }, `${E1}.xlsx`), 'the "Guests" sheet has no guest rows');
     const E2 = id("NOSHEET");

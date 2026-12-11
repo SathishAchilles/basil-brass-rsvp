@@ -4,7 +4,7 @@ import { id, sendsMail, upload } from "./prod";
 
 // UI and UX on production: navigation, pages, sections, drawers, keyboard, empty and not-found
 // states, the scheduler heartbeat, and the delete confirmation. Long windows, so nothing fires.
-test.describe.configure({ mode: "serial" });
+// Independent tests (default mode): one failure does not skip the rest.
 const EV = id("UI");
 const DEL = id("DEL");
 

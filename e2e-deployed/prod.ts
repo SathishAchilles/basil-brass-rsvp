@@ -11,10 +11,10 @@ export const isOurs = (eventId: string | null | undefined) => !!eventId && event
 
 /** The scheduled events, created in global setup so their real clocks run while the other specs do. */
 export const SCHED = {
-  main: id("SCH"), // gap 1, window 3: reminders, VIP heads-up, waitlist, escalation, final headcount
+  main: id("SCH"), // gap 2, window 8 (room for a third reminder, so the two-reminder cap is tested)
   short: id("SHORT"), // gap 1, window 2: reminder 2 would land on the close, so it is not sent
-  vipcap: id("VIPCAP"), // capacity 2, three VIP couples: VIPs exceed capacity
-  mail: id("MAIL"), // gap 1, window 4, replies by email through Gmail (only when the deployment sends mail)
+  vipcap: id("VIPCAP"), // gap 2, window 4, capacity 2: a non-VIP replies first, then three VIP couples
+  mail: id("MAIL"), // gap 2, window 6, replies by email through Gmail (only when the deployment sends mail)
 } as const;
 
 export type Msg = { id: number; event_id: string; guest_id: string | null; direction: "in" | "out"; kind: string; subject: string; body: string; to_addr: string | null; created_at: number; delivery: string; delivery_note: string | null; ext_id: string | null; ext_thread_id: string | null; rfc_id: string | null; reading: { status: string; plus_ones: number | null; source?: string } | null };
@@ -87,6 +87,26 @@ export async function upload(request: APIRequestContext, o: Parameters<typeof ev
 export async function reply(request: APIRequestContext, eventId: string, guestId: string, text: string) {
   const res = await request.post("/api/reply", { data: { eventId, guestId, text }, timeout: 60_000 });
   expect(res.status(), await res.text()).toBe(200);
+  return (await res.json()) as { reading?: { status: string; plus_ones: number | null; source?: string } };
+}
+
+/**
+ * Reply and require the reading the scenario depends on. A misread in setup would otherwise show up
+ * minutes later as a wrong headcount line with no explanation, so it fails here, by name.
+ */
+export async function replyAs(request: APIRequestContext, eventId: string, guestId: string, text: string, want: { status: string[]; plus?: number }) {
+  const r = (await reply(request, eventId, guestId, text)).reading;
+  const ok = !!r && want.status.includes(r.status) && (want.plus === undefined || (r.plus_ones ?? 0) === want.plus);
+  if (!ok) throw new Error(`Setup: ${eventId} ${guestId} "${text}" was read as ${JSON.stringify(r)}; the scenario needs ${JSON.stringify(want)}`);
+}
+
+/** Delete stamped events (EV-PT-...) left by an earlier run that was killed before its teardown. */
+export async function sweepStale(request: APIRequestContext, olderThanMs = 3 * 60 * 60_000) {
+  const s = await getState(request);
+  const now = s.now;
+  const stale = s.events.filter((e) => e.event.event_id.startsWith("EV-PT-") && !isOurs(e.event.event_id) && now - e.event.started_at > olderThanMs);
+  for (const e of stale) await request.delete(`/api/events/${encodeURIComponent(e.event.event_id)}`);
+  return stale.map((e) => e.event.event_id);
 }
 
 /** Delete every event and upload row this run created, then prove none is left. */
@@ -270,7 +290,11 @@ export async function expectSentViaGmail(m: Msg, eventId: string) {
     const g = await receivedCopy(m);
     expect(g, `${m.kind} ${m.guest_id ?? "host"}: arrived at ${m.to_addr}`).not.toBeNull();
     expect(g!.labelIds, "arrived in the recipient's inbox").toContain("INBOX");
-    expect((g!.headers.to ?? "").toLowerCase(), "addressed as in the sheet").toContain(m.to_addr!.toLowerCase());
+    // R11: exactly the sheet's address and nobody else: no other To, no Cc, no Bcc.
+    const toAddrs = (g!.headers.to ?? "").split(",").map((x) => (x.match(/<([^>]+)>/)?.[1] ?? x).trim().toLowerCase()).filter(Boolean);
+    expect(toAddrs, "addressed exactly as in the sheet").toEqual([m.to_addr!.toLowerCase()]);
+    expect(g!.headers.cc, "no Cc").toBeUndefined();
+    expect(g!.headers.bcc, "no Bcc").toBeUndefined();
     expect(g!.headers.subject).toBe(m.subject);
     expect(g!.headers.subject.startsWith(`[${eventId}]`)).toBe(true);
     expect(g!.body).not.toContain("[MOCK MODE]");
@@ -286,6 +310,8 @@ export async function expectSentViaGmail(m: Msg, eventId: string) {
   expect(g.headers.subject.startsWith(`[${eventId}]`)).toBe(true);
   expect(noteIsMock(m.delivery_note), `delivery note: ${m.delivery_note}`).toBe(true);
   expect(g.headers.to, "goes only to the redirect inbox").toBe(mailTo());
+  expect(g.headers.cc, "no Cc").toBeUndefined();
+  expect(g.headers.bcc, "no Bcc").toBeUndefined();
   expect(g.body).toContain(`[MOCK MODE] Intended recipient: ${m.to_addr}`);
   expect(g.body).toContain(`[Event ${eventId} | ${m.guest_id ? `guest ${m.guest_id}` : "host"} | ${m.kind}]`);
   expect(g.body.replace(/\r\n/g, "\n")).toContain(m.body.split("\n")[0]);
