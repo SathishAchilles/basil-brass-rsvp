@@ -261,4 +261,30 @@ describe("Gmail outbox under concurrency", () => {
       expect(gmail.sent[i].headers["in-reply-to"], out[i].kind).toBe(out[i - 1].rfc_id);
     }
   });
+
+  it("a Gmail quota or rate limit keeps the email queued, stops the round, and the next flush sends it", async () => {
+    useFakeGmailEnv();
+    await upload({ guests: roster(3), event: eventRow({ gap: 5, window: 30, capacity: 10 }) });
+    gmail.failSends = [{ status: 403, message: "Quota exceeded for quota metric 'Total Query Cost' and limit 'Units per minute per user'" }];
+    const r1 = await flushOutbox(10_000);
+    expect(gmail.sendAttempts, "stops after the limit instead of hammering").toBe(1);
+    expect(r1.failed).toBe(0);
+    let out = await outbox("EV-01");
+    expect(out.map((m) => m.delivery)).toEqual(["queued", "queued", "queued"]);
+    expect(out[0].delivery_note).toMatch(/^waiting to retry: .*Quota exceeded/);
+    await flushOutbox(10_000);
+    out = await outbox("EV-01");
+    expect(out.map((m) => m.delivery)).toEqual(["sent", "sent", "sent"]);
+    expect(gmail.sent).toHaveLength(3);
+  });
+
+  it("the daily sending limit and a 429 are temporary too; a malformed request is a real failure", async () => {
+    const { isTemporaryLimit } = await import("@/lib/email");
+    expect(isTemporaryLimit("Gmail 429: User-rate limit exceeded.  Retry after 2026-12-11T08:38:58Z (Mail sending)")).toBe(true);
+    expect(isTemporaryLimit("Gmail 403: You have reached your daily email sending quota.")).toBe(true);
+    expect(isTemporaryLimit("Gmail 503: Backend Error")).toBe(true);
+    expect(isTemporaryLimit("Gmail 400: Invalid To header")).toBe(false);
+    expect(isTemporaryLimit("Google sign-in failed: invalid_grant")).toBe(false);
+  });
 });
+

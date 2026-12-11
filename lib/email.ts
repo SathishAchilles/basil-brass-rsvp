@@ -92,6 +92,11 @@ async function sendViaResend(m: MessageRow, to: string, mock: boolean): Promise<
   return `delivered to ${to}${mock ? " (mock)" : ""}`;
 }
 
+/** A provider error that clears by itself: rate limits, per-minute and daily quotas. */
+export function isTemporaryLimit(note: string): boolean {
+  return /\b429\b|rate.?limit|too many|quota|sending limit|try again later|backend error|\b50[234]\b/i.test(note);
+}
+
 /**
  * Deliver queued mail through the configured driver (see mailDriver). Unless MAIL_LIVE=1,
  * every email goes to MOCK_RECIPIENT (Gmail: the signed-in account) with the intended
@@ -138,16 +143,19 @@ export async function flushOutbox(budgetMs = 45_000): Promise<{ sent: number; fa
       await q(`UPDATE messages SET delivery='sent', delivery_note=$2 WHERE id=$1`, [m.id, note]);
       sent++;
     } catch (e) {
-      failed++;
       const note = e instanceof Error ? e.message : String(e);
-      // Rate limits are retried; anything else is recorded as failed.
-      const retry = /rate|429|too many/i.test(note);
+      // Rate limits and quotas (Gmail answers 429, or 403 "Quota exceeded" / "User-rate limit
+      // exceeded" / daily sending limit) are temporary: the email goes back in the queue and this
+      // round stops, so the provider is not hammered; the next tick (30 s) tries again. Anything
+      // else is recorded as failed.
+      const retry = isTemporaryLimit(note);
       await q(`UPDATE messages SET delivery=$2, delivery_note=$3 WHERE id=$1`, [
         m.id,
         retry ? "queued" : "failed",
-        note.slice(0, 300),
+        (retry ? "waiting to retry: " : "") + note.slice(0, 280),
       ]);
-      if (retry) await sleep(1500);
+      if (retry) break;
+      failed++;
     }
     await sleep(600);
   }

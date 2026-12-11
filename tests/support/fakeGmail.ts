@@ -36,6 +36,9 @@ export class FakeGmail {
   failGets = 0;
   /** Make each send take this long, so concurrent outbox flushes overlap. */
   sendDelayMs = 0;
+  /** Answer the next sends with these errors, one per send, before sending normally again. */
+  failSends: { status: number; message: string }[] = [];
+  sendAttempts = 0;
   private seq = 0;
 
   private nextId() {
@@ -57,6 +60,9 @@ export class FakeGmail {
     if (path === "/profile") return json({ emailAddress: ME });
     if (path === "/messages/send" && init?.method === "POST") {
       if (this.sendDelayMs) await new Promise((r) => setTimeout(r, this.sendDelayMs));
+      this.sendAttempts++;
+      const f = this.failSends.shift();
+      if (f) return json({ error: { code: f.status, message: f.message } }, f.status);
       return this.send(JSON.parse(String(init.body)));
     }
     if (path === "/messages") {
