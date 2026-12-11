@@ -1,5 +1,5 @@
+import fs from "node:fs";
 import { expect, request as pwRequest, type APIRequestContext } from "@playwright/test";
-import { eventFile } from "../e2e/helpers";
 
 // Shared by the production suite. Every event id it creates carries the run's stamp, so cleanup can
 // find and delete exactly what this run made and nothing else on the live database.
@@ -14,9 +14,10 @@ export const SCHED = {
   main: id("SCH"), // gap 1, window 3: reminders, VIP heads-up, waitlist, escalation, final headcount
   short: id("SHORT"), // gap 1, window 2: reminder 2 would land on the close, so it is not sent
   vipcap: id("VIPCAP"), // capacity 2, three VIP couples: VIPs exceed capacity
+  mail: id("MAIL"), // gap 1, window 4, replies by email through Gmail (only when the deployment sends mail)
 } as const;
 
-export type Msg = { id: number; event_id: string; guest_id: string | null; direction: "in" | "out"; kind: string; subject: string; body: string; to_addr: string | null; created_at: number; delivery: string; reading: { status: string; plus_ones: number | null; source?: string } | null };
+export type Msg = { id: number; event_id: string; guest_id: string | null; direction: "in" | "out"; kind: string; subject: string; body: string; to_addr: string | null; created_at: number; delivery: string; delivery_note: string | null; ext_id: string | null; ext_thread_id: string | null; rfc_id: string | null; reading: { status: string; plus_ones: number | null; source?: string } | null };
 export type Alert = { id: number; event_id: string; guest_id: string | null; type: string; title: string; status: string; needs_decision: boolean; created_at: number };
 export type EvView = {
   event: { event_id: string; status: string; started_at: number; close_at: number; closed_at: number | null; final_body: string | null; warnings: string[] };
@@ -37,6 +38,42 @@ export const eventOf = (s: State, eventId: string) => s.events.find((e) => e.eve
 export const msgsOf = (s: State, eventId: string, guestId?: string | null) =>
   s.messages.filter((m) => m.event_id === eventId && (guestId === undefined || m.guest_id === guestId));
 export const kindsOf = (s: State, eventId: string, guestId: string) => msgsOf(s, eventId, guestId).map((m) => m.kind);
+
+// ---------------------------------------------------------------------------------------------
+// Addresses. Every guest and host address in a test sheet is a real mailbox the suite can read:
+// plus-addresses of the Gmail account the deployment sends from (TEST_INBOX, found by global
+// setup), e.g. <account>+ev-pt-x-ui-g1@gmail.com. The app sends wherever the sheet says, so in
+// live mode these land in that inbox, and a guest's reply can come From that exact address.
+// Without Gmail access the suite falls back to example.com, which is only safe when the
+// deployment does not deliver to real addresses (stored or redirect mode).
+const inbox = () => process.env.TEST_INBOX ?? "";
+const plus = (tag: string) => {
+  const [local, domain] = inbox().split("@");
+  return `${local}+${tag.toLowerCase()}@${domain}`;
+};
+export const guestAddress = (eventId: string, g: string | number) => {
+  const n = typeof g === "number" ? g : Number(g.slice(1));
+  return inbox() ? plus(`${eventId}-g${n}`) : `g${n}.${eventId.toLowerCase()}@example.com`;
+};
+export const hostAddress = (eventId: string) => (inbox() ? plus(`${eventId}-host`) : "host@basilbrass.example");
+
+const NAMES = ["Aarav Mehta", "Bhavna Shah", "Charu Nair", "Dev Kapoor", "Esha Joshi", "Farhan Qureshi", "Gauri Patil", "Harsh Vora", "Ishita Rao", "Jay Deshmukh", "Kavya Menon", "Lakshya Bose", "Meera Iyer", "Neil Dsouza", "Ojas Kulkarni", "Pooja Sinha"];
+
+/** An event workbook in memory: guests G001.. with the given VIP positions (1-based), sheet addresses as above. */
+export async function eventFile(o: { id: string; name: string; capacity: number; guests: number; vips?: number[]; gap?: number; window?: number }) {
+  const ExcelJS = (await import("exceljs")).default;
+  const wb = new ExcelJS.Workbook();
+  const g = wb.addWorksheet("Guests");
+  g.addRow(["guest_id", "name", "email", "vip"]);
+  for (let i = 1; i <= o.guests; i++) {
+    const nm = NAMES[(i - 1) % NAMES.length] + (i > NAMES.length ? ` ${i}` : "");
+    g.addRow([`G${String(i).padStart(3, "0")}`, nm, guestAddress(o.id, i), o.vips?.includes(i) ? "Yes" : "No"]);
+  }
+  const e = wb.addWorksheet("Event");
+  e.addRow(["event_id", "event_name", "venue_capacity", "host_email", "reminder_gap_minutes", "rsvp_window_minutes"]);
+  e.addRow([o.id, o.name, o.capacity, hostAddress(o.id), o.gap ?? 5, o.window ?? 30]);
+  return { name: `${o.id}.xlsx`, mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", buffer: Buffer.from(await wb.xlsx.writeBuffer()) };
+}
 
 /** Upload a stamped event through the API; fails the test if the file is rejected. */
 export async function upload(request: APIRequestContext, o: Parameters<typeof eventFile>[0]) {
@@ -76,4 +113,145 @@ export async function cleanup(baseURL: string) {
   } finally {
     await ctx.dispose();
   }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Email mode. Global setup sends one probe invitation and sets:
+//   MAIL_MODE = "stored"     the deployment has no mail driver: every message is "not delivered"
+//   MAIL_MODE = "gmail-mock" Gmail sends everything to one redirect inbox (MAIL_TO), with the
+//                            intended recipient in a header at the top of the body
+// Anything else (mail to real guest addresses) stops the run before more mail is created.
+//   MAIL_MODE = "gmail-live" Gmail sends to the addresses in the sheet (MAIL_LIVE=1)
+export const mailMode = () => (process.env.MAIL_MODE ?? "stored") as "stored" | "gmail-mock" | "gmail-live";
+export const sendsMail = () => mailMode() !== "stored";
+export const mailTo = () => process.env.MAIL_TO ?? "";
+export const MOCK_NOTE = /^delivered to (\S+) \(mock\) via Gmail$/;
+export const LIVE_NOTE = /^delivered to (\S+) via Gmail$/;
+
+// Gmail access for the tests: read sent mail, and post guest replies into the app's inbox.
+// Uses the same Google account the deployment sends from. Credentials come from the environment
+// or from .env.local (GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, GMAIL_REFRESH_TOKEN).
+type GmailMsg = { id: string; threadId: string; labelIds: string[]; headers: Record<string, string>; body: string };
+let gtoken: { v: string; until: number } | null = null;
+
+function gcreds(): Record<string, string> | null {
+  const keys = ["GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "GMAIL_REFRESH_TOKEN"];
+  const out: Record<string, string> = {};
+  for (const k of keys) if (process.env[k]) out[k] = process.env[k]!;
+  if (Object.keys(out).length < 3 && fs.existsSync(".env.local")) {
+    for (const line of fs.readFileSync(".env.local", "utf8").split("\n")) {
+      const m = line.match(/^([A-Z_]+)=(.*)$/);
+      if (m && keys.includes(m[1]) && !out[m[1]]) out[m[1]] = m[2].trim().replace(/^["']|["']$/g, "");
+    }
+  }
+  return Object.keys(out).length === 3 ? out : null;
+}
+export const gmailAvailable = () => !!gcreds();
+
+async function gapi<T>(p: string, init: RequestInit = {}): Promise<T> {
+  if (!gtoken || Date.now() > gtoken.until) {
+    const c = gcreds();
+    if (!c) throw new Error("no Gmail credentials for the tests (env or .env.local)");
+    const r = await fetch("https://oauth2.googleapis.com/token", { method: "POST", body: new URLSearchParams({ client_id: c.GOOGLE_CLIENT_ID, client_secret: c.GOOGLE_CLIENT_SECRET, refresh_token: c.GMAIL_REFRESH_TOKEN, grant_type: "refresh_token" }) });
+    const j = (await r.json()) as { access_token?: string; error?: string };
+    if (!j.access_token) throw new Error(`Google sign-in failed: ${j.error}`);
+    gtoken = { v: j.access_token, until: Date.now() + 40 * 60_000 };
+  }
+  const r = await fetch("https://gmail.googleapis.com/gmail/v1/users/me" + p, { ...init, headers: { authorization: `Bearer ${gtoken.v}`, "content-type": "application/json" } });
+  const j = await r.json();
+  if (!r.ok) throw new Error(`Gmail ${r.status}: ${JSON.stringify(j).slice(0, 200)}`);
+  return j as T;
+}
+
+const unb64 = (s = "") => Buffer.from(s.replace(/-/g, "+").replace(/_/g, "/"), "base64").toString("utf8");
+type Part = { mimeType?: string; body?: { data?: string }; parts?: Part[]; headers?: { name: string; value: string }[] };
+const textOf = (p: Part): string => (p.mimeType?.startsWith("text/plain") && p.body?.data ? unb64(p.body.data) : (p.parts ?? []).map(textOf).find(Boolean) ?? (p.body?.data ? unb64(p.body.data) : ""));
+
+export async function gmailMessage(id: string): Promise<GmailMsg> {
+  const j = await gapi<{ id: string; threadId: string; labelIds?: string[]; payload: Part }>(`/messages/${id}?format=full`);
+  const headers: Record<string, string> = {};
+  for (const h of j.payload.headers ?? []) headers[h.name.toLowerCase()] = h.value;
+  return { id: j.id, threadId: j.threadId, labelIds: j.labelIds ?? [], headers, body: textOf(j.payload) };
+}
+
+export async function gmailAccount(): Promise<string> {
+  return (await gapi<{ emailAddress: string }>("/profile")).emailAddress;
+}
+
+/** Ids of every Gmail message whose subject carries this event id (sent or received). */
+export async function gmailSearch(eventId: string): Promise<string[]> {
+  const out: string[] = [];
+  let page = "";
+  do {
+    const qs = new URLSearchParams({ q: `subject:"[${eventId}]" newer_than:1d`, maxResults: "100", ...(page ? { pageToken: page } : {}) });
+    const j = await gapi<{ messages?: { id: string }[]; nextPageToken?: string }>(`/messages?${qs}`);
+    out.push(...(j.messages ?? []).map((m) => m.id));
+    page = j.nextPageToken ?? "";
+  } while (page);
+  return out;
+}
+
+/**
+ * A guest's reply by email, as their mail client would send it: From the guest's sheet address,
+ * "Re: <subject>", threaded with In-Reply-To onto the app's email, quoted history below. It lands
+ * in the app's inbox, which the app polls about once a minute.
+ */
+export async function emailReply(to: Msg, text: string, o: { auto?: boolean } = {}) {
+  const me = await gmailAccount();
+  // The guest writes from the address in the sheet (a plus-address of this inbox) back to the agent.
+  const from = to.to_addr && to.to_addr.split("+")[0] === me.split("@")[0] && to.to_addr.endsWith("@" + me.split("@")[1]) ? to.to_addr : me;
+  const lines = [
+    `From: ${from}`,
+    `To: ${me}`,
+    `Subject: Re: ${to.subject}`,
+    ...(to.rfc_id ? [`In-Reply-To: ${to.rfc_id}`, `References: ${to.rfc_id}`] : []),
+    ...(o.auto ? ["Auto-Submitted: auto-replied", "X-Autoreply: yes"] : []),
+    "Content-Type: text/plain; charset=UTF-8",
+    "",
+    text,
+    "",
+    `On ${new Date().toUTCString()}, Basil & Brass <${me}> wrote:`,
+    ...to.body.split("\n").slice(0, 6).map((l) => "> " + l),
+  ];
+  const raw = Buffer.from(lines.join("\r\n")).toString("base64url");
+  return gapi<{ id: string; threadId: string }>("/messages/send", { method: "POST", body: JSON.stringify(to.ext_thread_id ? { raw, threadId: to.ext_thread_id } : { raw }) });
+}
+
+/** Wait until every outbound message of an event has left the outbox. */
+export async function outboxDrained(request: APIRequestContext, eventId: string, timeoutMs = 120_000) {
+  const until = Date.now() + timeoutMs;
+  for (;;) {
+    const pending = msgsOf(await getState(request), eventId).filter((m) => m.direction === "out" && (m.delivery === "queued" || m.delivery === "sending"));
+    if (!pending.length) return;
+    if (Date.now() > until) throw new Error(`${eventId}: ${pending.length} message(s) still in the outbox`);
+    await new Promise((r) => setTimeout(r, 2000));
+  }
+}
+
+export const outOf = (s: State, eventId: string, g: string | null, kind: string) => msgsOf(s, eventId, g).filter((m) => m.direction === "out" && m.kind === kind);
+
+/** Everything that must be true of one email the app sent, checked in Gmail itself. */
+export async function expectSentViaGmail(m: Msg, eventId: string) {
+  expect(m.delivery, `${m.kind} ${m.guest_id ?? "host"}: ${m.delivery_note}`).toBe("sent");
+  expect(m.ext_id, "Gmail message id").toBeTruthy();
+  const g = await gmailMessage(m.ext_id!);
+  expect(g.labelIds).toContain("SENT");
+  expect(g.headers.from).toContain(await gmailAccount());
+  expect(g.headers.from).toContain("Basil & Brass");
+  expect(g.headers.subject).toBe(m.subject);
+  expect(g.headers.subject.startsWith(`[${eventId}]`)).toBe(true);
+  if (mailMode() === "gmail-live") {
+    // Sent to exactly the address in the sheet, and it arrived (the test inbox receives it).
+    expect(m.delivery_note?.match(LIVE_NOTE)?.[1]).toBe(m.to_addr);
+    expect(g.headers.to, "goes to the address in the sheet").toBe(m.to_addr);
+    if (m.to_addr?.startsWith(inbox().split("@")[0] + "+")) expect(g.labelIds, "arrived in the recipient's inbox").toContain("INBOX");
+    expect(g.body).not.toContain("[MOCK MODE]");
+  } else {
+    expect(m.delivery_note).toMatch(MOCK_NOTE);
+    expect(g.headers.to, "goes only to the redirect inbox").toBe(mailTo());
+    expect(g.body).toContain(`[MOCK MODE] Intended recipient: ${m.to_addr}`);
+    expect(g.body).toContain(`[Event ${eventId} | ${m.guest_id ? `guest ${m.guest_id}` : "host"} | ${m.kind}]`);
+  }
+  expect(g.body.replace(/\r\n/g, "\n")).toContain(m.body.split("\n")[0]);
+  return g;
 }

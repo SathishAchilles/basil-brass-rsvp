@@ -4,11 +4,17 @@ Every case below is automated. There are two suites:
 
 | Suite | Runs against | Command | Clock | Gemini | Mail |
 |---|---|---|---|---|---|
-| **Production** (`e2e-deployed/`) | the live app, https://basil-brass-rsvp-zeta.vercel.app | `npm run test:prod` | **real time**, pg_cron ticks every 30 s | the real model | stored only (`not delivered`) |
+| **Production** (`e2e-deployed/`) | the live app, https://basil-brass-rsvp-zeta.vercel.app (or any URL: `npm run test:url -- <url>`) | `npm run test:prod` | **real time**, pg_cron ticks every 30 s | the real model | **real Gmail, redirect mode**: everything goes to `MOCK_RECIPIENT`, and replies are read from the inbox |
 | **Local** (`e2e/`, `tests/`) | `next dev` on a local database | `npm run test:e2e`, `npm test` | moved by the test-only `/api/test/advance` | a fake server that can go down | fake Gmail or stored |
 
 The production suite only makes sense under these rules:
-- **Mail safety first.** Global setup uploads a probe event and checks how its invitation was delivered. If anything was actually sent, the run stops before it creates more mail.
+- **Mail gate first.** Global setup uploads a probe event and reads how its invitation was delivered.
+  - `not delivered` means *stored* mode: no mail driver, and the Gmail tests are skipped.
+  - `delivered to X (mock) via Gmail` means *gmail-mock* mode, and every email must go to X.
+  - Anything else (mail to a real guest address, that is `MAIL_LIVE=1`) stops the run before more mail is created.
+- **Real email, both ways.** In gmail-mock mode the tests:
+  - read each email the app sent straight from Gmail (sender, recipient, subject, the intended-recipient header, In-Reply-To threading);
+  - answer as guests by **email**: a threaded "Re:" with quoted history, posted into the app's inbox. The app finds it by itself on its next poll (about once a minute).
 - **Stamped ids only.** Every event id is `EV-PT-<run stamp>-<TAG>`. The shipped sample files (fixed ids `EV-01`…) are never uploaded, because cleanup must never be able to touch real events.
 - **Cleanup always runs.** Global teardown deletes every event, message, alert and upload row carrying the stamp, then checks that none is left. It runs even when tests fail.
 - **Real time.** Production has no clock control (`/api/test/advance` answers 404). The scheduled events use a **1-minute gap with a 2- or 3-minute window**. They are created in global setup so their clocks run while the other specs do, and `zz-scheduled.spec.ts` runs last to check them.
@@ -89,6 +95,42 @@ Rubric ids (R01–R12) refer to `rubric/criteria.json`.
  Unknown event ─► "ID was not found" ─► Back to all events
 ```
 
+
+### Flow E: email, both ways (production: Gmail, redirect mode)
+
+```
+                        reachtosathish.b@gmail.com  (the agent's Gmail: sends, and reads replies)
+                                     │
+  upload ─► invitation ──Gmail──►  To: MOCK_RECIPIENT (sathshh@gmail.com), never the guest
+                                     Subject: [EV-xx] You're invited: <event>
+                                     Body:  [MOCK MODE] Intended recipient: guest@real.com
+                                            [Event EV-xx | guest G001 | invitation]
+                                            Hello Asha, … are you coming? anyone with you? dietary?
+                                     Message-ID: <bb-EV-xx-…@basil-brass.rsvp>  ◄── stored as rfc_id
+                                     │
+  guest replies by email ◄───────────┘   "Re: [EV-xx] You're invited…"
+     In-Reply-To: <bb-EV-xx-…>   "Yes, I'll come with my sister. She is vegan."  (+ quoted history)
+                                     │
+  pg_cron tick (30 s) ─► poll inbox (~60 s; forced before any reminder or close)
+     match: In-Reply-To ─► the guest   (or the Gmail thread, if only one guest owns it)
+     drop:  quoted history · out-of-office (Auto-Submitted) · mail older than the event
+     Gemini: yes · +1 · plus-one vegan ─► seat held until close
+                                     │
+  "[EV-xx] We've got your response" ──Gmail──► MOCK_RECIPIENT, In-Reply-To: the invitation
+                                     │
+  silent guest:  Reminder 1 ─► Reminder 2   (each threaded onto the previous email)
+  "maybe":       one Clarification email ─► reply to it ─► read again
+  "no" / stop:   nothing more, ever (a decline already in the inbox stops a due reminder)
+                                     │
+  close ─► host (via MOCK_RECIPIENT, "Intended recipient: host@…"):
+             [EV-xx] Final headcount    G001 | ATTENDING | 2 … Total … Dietary: vegan: 1
+             [EV-xx] ESCALATION [G004]  (silent VIP)
+           guests: [EV-xx] Your seat is confirmed  /  [EV-xx] You're on the waitlist
+
+  MAIL_LIVE=1 (not used in tests) sends to the real addresses instead, and then only accepts
+  replies whose From is the guest's own address.
+```
+
 ---
 
 ## Production suite: `e2e-deployed/`
@@ -96,7 +138,7 @@ Rubric ids (R01–R12) refer to `rubric/criteria.json`.
 ### Setup and safety (`global-setup.ts`, `global-teardown.ts`)
 | ID | Case | Expected |
 |---|---|---|
-| SAFE-01 | Upload a probe event and wait for the outbox | every message is `not_delivered`; any `sent` aborts the run |
+| SAFE-01 | Upload a probe event and read its delivery | `not_delivered` means stored mode; `delivered to X (mock) via Gmail` means gmail-mock mode; anything else aborts the run |
 | SAFE-02 | Teardown after the run, pass or fail | no event, message, alert or upload row with the run stamp is left |
 
 ### Smoke (`smoke.spec.ts`)
@@ -169,6 +211,27 @@ Rubric ids (R01–R12) refer to `rubric/criteria.json`.
 | AX-01…09 | axe WCAG 2.2 AA, zero violations: New event, Events, Needs attention, Uploads, event Seating/Guests/Mail/Final, thread drawer open |
 | RS-01…06 | 390×844, 768×1024, 1024×768, 1280×800, 1440×900, 1920×1080: no sideways scroll, main links and section tabs inside the window, whole seat map inside its panel, Mail fits |
 
+### Email through Gmail (`email.spec.ts`; gmail-mock mode only)
+The MAIL event (gap 1, window 4, capacity 4, VIP G004) is started in global setup, and its guests answer **by email**:
+- G001: yes, with her sister, who is vegan.
+- G002: no.
+- G003: an out-of-office auto-reply.
+- G004 (VIP): silent.
+- G005: maybe, then answers the clarification email.
+
+| ID | Case | Expected (checked in Gmail and in the app) | Rubric |
+|---|---|---|---|
+| EM-01 | Invitations | each sent by Gmail from "Basil & Brass" <agent account>; To = redirect inbox only; subject `[ID] …` (VIP: personal); body names the real guest address, guest id and kind | R02, R10, R11 |
+| EM-02 | Yes by email | read from the inbox with the quoted history stripped; `yes`, +1, plus-one vegan; acknowledgement sent with In-Reply-To = the invitation; 2 seats; shown in Mail with the reading and a "sent" pill | R02, R06 |
+| EM-03 | No by email | read as `no`; that guest gets nothing more, not even reminder 1 (the decline was already in the inbox) | R04 |
+| EM-04 | Out-of-office auto-reply | ignored: no answer recorded; guest still "NO REPLY YET"; reminder 1 threaded onto the invitation | R03, R12 |
+| EM-05 | Maybe by email, then answering the clarification | exactly one clarification, threaded; the emailed answer to it is read as `yes` and seats the guest | R05 |
+| EM-06 | Silent VIP | heads-up email to the host arrives by Gmail before the close | R08 |
+| EM-07 | Close | Final headcount by Gmail: exact lines, total 3, `vegan: 1` | R09 |
+| EM-08 | Close | `ESCALATION [G004]` and seat confirmations (G001, G005) by Gmail, threaded; nobody else gets seat mail; G003 got exactly 2 reminders | R07, R08, R03 |
+| EM-09 | Gmail matches the app one-to-one | every recorded email exists in Gmail with its own id; the only other Gmail messages on the event are the 5 guest replies ("Re:"): nothing missing, nothing sent twice | R12 |
+| EM-10 | Sweep of every event in the run | stored mode: all `not_delivered`; gmail-mock mode: all `sent`, and all to the one redirect inbox | R11 |
+
 ### Scheduled, real time (`zz-scheduled.spec.ts`)
 Events created in global setup:
 - **SCH**: gap 1, window 3, capacity 4, 8 guests. G001 is a silent VIP and G002 is silent. G003: +1. G004: +2 (does not fit). G005: no. G006: just me. G007: maybe, then still unclear. G008: yes +1, then changes to no.
@@ -208,7 +271,7 @@ Events created in global setup:
 |---|---|---|
 | Gemini outage: the fallback reader still seats "yes!! me + hubby, both pure veg" | the real model cannot be switched off | `e2e/rubric-criteria.spec.ts` [R12] |
 | Concurrent close + 4 parallel ticks send one Final headcount | needs the cron secret and clock control | `e2e/rubric-criteria.spec.ts` [R12] |
-| Gmail chain: rewritten Message-ID, retry after a temporary error, out-of-office ignored, decline already in the inbox stops a reminder, reply before the deadline read after the close | production has no mail driver | `e2e/gmail/gmail.spec.ts` |
+| Gmail edge cases: a Message-ID rewritten by Gmail, a retry after a temporary Gmail error, a reply that reached the inbox before the deadline but was read after the close | these need a fake Gmail that can misbehave on demand | `e2e/gmail/gmail.spec.ts` |
 | Running the shipped samples (EV-01, EV-02 waitlist, large 120-seat hall, VIPs over capacity, party over 4) | fixed ids could collide with real events | `e2e/happy-path.spec.ts`, `waitlist.spec.ts`, `seat-map.spec.ts` |
 | Exact reminder boundaries (not at gap − 1 min, at most two over 30 min) | would take 30 minutes of real time | `e2e/rubric-criteria.spec.ts` [R03] |
 | Visual regression snapshots | snapshots are tied to local fonts and data | `e2e/visual.spec.ts` |

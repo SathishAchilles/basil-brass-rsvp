@@ -68,6 +68,24 @@ async function raiseAlert(a: {
   payload?: Record<string, unknown>;
   mail: { subject: string; body: string };
 }) {
+  // One open decision per guest and type: a guest who repeats themselves updates the decision the
+  // host already has (latest reading wins) instead of stacking a second one. The host is emailed
+  // again only when the request itself changed (e.g. a party of 7 became 9).
+  if (a.needs_decision && a.guest_id) {
+    const open = (
+      await q<AlertRow>(
+        `SELECT * FROM alerts WHERE event_id=$1 AND guest_id=$2 AND type=$3 AND needs_decision AND status IN ('pending','held') ORDER BY id DESC LIMIT 1`,
+        [a.ev.event_id, a.guest_id, a.type],
+      )
+    )[0];
+    if (open) {
+      await q(`UPDATE alerts SET title=$2, detail=$3, payload=$4 WHERE id=$1`, [open.id, a.title, a.detail, a.payload ? JSON.stringify(a.payload) : null]);
+      if (open.title !== a.title) {
+        await enqueue({ event_id: a.ev.event_id, guest_id: null, kind: "host_decision", to: a.ev.host_email, ...a.mail });
+      }
+      return;
+    }
+  }
   await q(
     `INSERT INTO alerts (event_id, guest_id, type, title, detail, status, created_at, needs_decision, payload)
      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,

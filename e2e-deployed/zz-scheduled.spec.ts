@@ -1,6 +1,6 @@
 import { test, expect } from "@playwright/test";
 import { openEvent, openSection, openThread, threadKinds } from "../e2e/helpers";
-import { eventOf, getState, kindsOf, msgsOf, reply, SCHED, type State } from "./prod";
+import { eventOf, expectSentViaGmail, guestAddress, hostAddress, getState, gmailAvailable, gmailMessage, gmailSearch, isOurs, kindsOf, LIVE_NOTE, mailMode, mailTo, MOCK_NOTE, sendsMail, msgsOf, outboxDrained, outOf, reply, SCHED, type State } from "./prod";
 
 // Scheduled behaviour on production, on the real clock. Global setup created the events with a
 // 1-minute gap and a 2- or 3-minute window, and pg_cron calls /api/tick every 30 s. Nothing here
@@ -75,7 +75,7 @@ test.describe("scheduled (pg_cron, real time)", () => {
     const finals = msgsOf(s, M, null).filter((m) => m.kind === "final_headcount");
     expect(finals).toHaveLength(1);
     expect(finals[0].subject).toBe(`[${M}] Final headcount`);
-    expect(finals[0].to_addr).toBe("host@basilbrass.example");
+    expect(finals[0].to_addr).toBe(hostAddress(M)); // the host_email in the sheet
     await openThread(page, M, "Host inbox");
     const body = page.locator(".msg").filter({ has: page.locator(".subj", { hasText: `[${M}] Final headcount` }) }).locator(".body");
     for (const line of ["G001 | NO_REPLY | 0", "G002 | NO_REPLY | 0", "G003 | ATTENDING | 2", "G004 | WAITLISTED | 0", "G005 | DECLINED | 0", "G006 | ATTENDING | 1", "G007 | NO_REPLY | 0", "G008 | DECLINED | 0", "Total headcount (including plus-ones): 3"]) {
@@ -107,7 +107,7 @@ test.describe("scheduled (pg_cron, real time)", () => {
     await expect(page.locator(".count span")).toContainText("final");
     await expect(page.locator(".count b")).toHaveText("3");
     await expect(page.locator(".evheader .when")).toContainText("Closed");
-    await expect(page.locator(".evheader .when")).toContainText(`[${M}] Final headcount sent to host@basilbrass.example`);
+    await expect(page.locator(".evheader .when")).toContainText(`[${M}] Final headcount sent to ${hostAddress(M)}`);
     await expect(page.getByRole("list", { name: "Progress" }).locator(".step.done")).toHaveCount(5);
     await expect(page.getByText(/^Ready to send/)).toBeVisible();
     await page.goto("/");
@@ -170,7 +170,7 @@ test.describe("scheduled (pg_cron, real time)", () => {
 
   test("after the full run every outbound subject starts with the event id and goes only to a guest or the host", async ({ page, request }) => {
     const s = await closed(request, M);
-    const allowed = new Set(["host@basilbrass.example", ...Array.from({ length: 8 }, (_, i) => `g${i + 1}.${M.toLowerCase()}@example.com`)]);
+    const allowed = new Set([hostAddress(M), ...Array.from({ length: 8 }, (_, i) => guestAddress(M, i + 1))]); // exactly the sheet's addresses
     const out = msgsOf(s, M).filter((m) => m.direction === "out");
     expect(out.length).toBeGreaterThan(15);
     for (const m of out) {
@@ -191,5 +191,78 @@ test.describe("scheduled (pg_cron, real time)", () => {
     expect(host.filter((m) => m.subject.includes("ESCALATION [G001]"))).toHaveLength(1);
     for (const g of ["G003", "G006"]) expect(kindsOf(s, M, g).filter((k) => k === "seat_confirmed"), g).toHaveLength(1);
     expect(kindsOf(s, M, "G004").filter((k) => k === "waitlist_notice")).toHaveLength(1);
+  });
+
+  test("every email this run produced went exactly where the mode says: the sheet's address (live), the redirect inbox (mock), or nowhere (stored)", async ({ request }) => {
+    for (const ev of [M, SCHED.short, SCHED.vipcap]) await closed(request, ev);
+    const s = await getState(request);
+    const ours = s.messages.filter((m) => m.direction === "out" && isOurs(m.event_id));
+    expect(ours.length).toBeGreaterThan(30);
+    for (const m of ours) {
+      const what = `${m.event_id} ${m.guest_id ?? "host"} ${m.kind}`;
+      if (mailMode() === "stored") {
+        expect(m.delivery, what).toBe("not_delivered");
+      } else if (mailMode() === "gmail-mock") {
+        expect(m.delivery, `${what}: ${m.delivery_note}`).toBe("sent");
+        expect(m.delivery_note?.match(MOCK_NOTE)?.[1], what).toBe(mailTo());
+      } else {
+        // Live: delivered to exactly the address the sheet gave this guest or host, nobody else.
+        expect(m.delivery, `${what}: ${m.delivery_note}`).toBe("sent");
+        const sheet = m.guest_id ? guestAddress(m.event_id, m.guest_id) : hostAddress(m.event_id);
+        expect(m.to_addr, what).toBe(sheet);
+        expect(m.delivery_note?.match(LIVE_NOTE)?.[1], what).toBe(sheet);
+      }
+    }
+  });
+});
+
+// The MAIL event's close, through Gmail. Its guests answered by email (see email.spec.ts).
+test.describe("scheduled email through Gmail", () => {
+  test.skip(() => !sendsMail() || !gmailAvailable(), "the deployment stores mail, or no Gmail credentials for the tests");
+  test.beforeEach(() => test.setTimeout(9 * MIN));
+  const E = SCHED.mail;
+
+  test("at the close the host's Final headcount arrives by Gmail with the exact lines, total and dietary count", async ({ request }) => {
+    await closed(request, E);
+    await outboxDrained(request, E);
+    const s = await getState(request);
+    const finals = outOf(s, E, null, "final_headcount");
+    expect(finals).toHaveLength(1);
+    expect(finals[0].to_addr).toBe(hostAddress(E));
+    const g = await expectSentViaGmail(finals[0], E);
+    for (const line of ["G001 | ATTENDING | 2", "G002 | DECLINED | 0", "G003 | NO_REPLY | 0", "G004 | NO_REPLY | 0", "G005 | ATTENDING | 1", "Total headcount (including plus-ones): 3"]) expect(g.body).toContain(line);
+    expect(g.body.toLowerCase()).toContain("vegan: 1");
+  });
+
+  test("the silent VIP's ESCALATION and the seat confirmations arrive by Gmail; nobody else gets seat mail", async ({ request }) => {
+    await closed(request, E);
+    await outboxDrained(request, E);
+    const s = await getState(request);
+    const esc = msgsOf(s, E, null).filter((m) => m.subject === `[${E}] ESCALATION [G004]`);
+    expect(esc).toHaveLength(1);
+    await expectSentViaGmail(esc[0], E);
+    for (const gid of ["G001", "G005"]) {
+      const c = outOf(s, E, gid, "seat_confirmed");
+      expect(c, gid).toHaveLength(1);
+      const g = await expectSentViaGmail(c[0], E);
+      expect(g.headers["in-reply-to"], `${gid} seat mail is threaded`).toBeTruthy();
+    }
+    for (const gid of ["G002", "G003", "G004"]) expect(kindsOf(s, E, gid), gid).not.toContain("seat_confirmed");
+    expect(kindsOf(s, E, "G003").filter((k) => k.startsWith("reminder"))).toEqual(["reminder_1", "reminder_2"]);
+  });
+
+  test("Gmail holds exactly the emails the app recorded: none missing, none sent twice", async ({ request }) => {
+    await closed(request, E);
+    await outboxDrained(request, E);
+    const s = await getState(request);
+    const sent = msgsOf(s, E).filter((m) => m.direction === "out");
+    const ids = sent.map((m) => m.ext_id);
+    expect(new Set(ids).size, "each email has its own Gmail message").toBe(ids.length);
+    const inGmail = await gmailSearch(E);
+    for (const id of ids) expect(inGmail, `Gmail has ${id}`).toContain(id);
+    // Every other Gmail message on this event is a guest's reply ("Re: ..."), never a second copy.
+    const extra = inGmail.filter((id) => !ids.includes(id));
+    for (const id of extra) expect((await gmailMessage(id)).headers.subject).toMatch(/^Re: /);
+    expect(extra.length).toBe(5); // G001, G002, G003 (auto-reply), G005 twice
   });
 });

@@ -1,6 +1,7 @@
 import { test, expect } from "@playwright/test";
 import AxeBuilder from "@axe-core/playwright";
-import { eventFile, gotoNew, openEvent, openThread } from "../e2e/helpers";
+import { gotoNew, openEvent, openThread } from "../e2e/helpers";
+import { eventFile, hostAddress } from "./prod";
 
 // End to end against the live deployment, on a throwaway event that is deleted afterwards.
 test.describe.configure({ mode: "serial" });
@@ -62,7 +63,7 @@ test.describe("deployed app", () => {
     const ExcelJS = (await import("exceljs")).default;
     const wb = new ExcelJS.Workbook();
     wb.addWorksheet("Guests").addRows([["guest_id", "name", "email", "vip"], ["G001", "Asha Rao", "asha@example.com", "No"]]);
-    wb.addWorksheet("Event").addRows([["event_id", "event_name", "venue_capacity", "host_email", "reminder_gap_minutes", "rsvp_window_minutes"], [BAD, "Broken", "lots", "host@basilbrass.example", 5, 30]]);
+    wb.addWorksheet("Event").addRows([["event_id", "event_name", "venue_capacity", "host_email", "reminder_gap_minutes", "rsvp_window_minutes"], [BAD, "Broken", "lots", hostAddress(BAD), 5, 30]]);
     await gotoNew(page);
     await page.setInputFiles("input[type=file]", { name: `${BAD}.xlsx`, mimeType: "application/octet-stream", buffer: Buffer.from(await wb.xlsx.writeBuffer()) });
     await expect(page.locator(".errbox")).toContainText("This file was rejected. Nothing was sent to guests.");

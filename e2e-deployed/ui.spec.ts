@@ -1,6 +1,6 @@
 import { test, expect } from "@playwright/test";
 import { gotoNew, openEvent, openSection, openTab } from "../e2e/helpers";
-import { id, upload } from "./prod";
+import { id, sendsMail, upload } from "./prod";
 
 // UI and UX on production: navigation, pages, sections, drawers, keyboard, empty and not-found
 // states, the scheduler heartbeat, and the delete confirmation. Long windows, so nothing fires.
@@ -113,7 +113,8 @@ test.describe("UI / UX", () => {
     await expect(page.locator(".msg .subj").first()).toHaveText(`[${EV}] A personal invitation to Interface Dinner`);
     await threads.filter({ hasText: /^\s*G002/ }).click();
     await expect(page.locator(".msg .subj").first()).toHaveText(`[${EV}] You're invited: Interface Dinner`);
-    await expect(page.locator(".msg .pill").first()).toHaveText("not delivered"); // production stores mail only
+    // Stored-only deployments mark mail "not delivered"; a deployment that sends marks it "sent".
+    await expect(page.locator(".msg .pill").first()).toHaveText(sendsMail() ? "sent" : "not delivered");
   });
 
   test("Final headcount: provisional lines while the window is open", async ({ page }) => {

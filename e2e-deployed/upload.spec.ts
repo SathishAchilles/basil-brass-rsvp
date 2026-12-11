@@ -1,12 +1,11 @@
 import { test, expect, type Page } from "@playwright/test";
-import { eventFile, gotoNew, openTab } from "../e2e/helpers";
-import { getState, id, msgsOf } from "./prod";
+import { gotoNew, openTab } from "../e2e/helpers";
+import { eventFile, getState, guestAddress, hostAddress, id, msgsOf } from "./prod";
 
 // Upload on production: the drop zone, a valid file, warnings, every class of rejection, the
 // window limit, a duplicate event id, and the Uploads log. Bad files are built in memory with a
 // stamped event id so cleanup can remove their log rows (the shipped bad_* samples use fixed ids).
 test.describe.configure({ mode: "serial" });
-const HOST = "host@basilbrass.example";
 const XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
 
 type Rows = (string | number | null)[][];
@@ -19,7 +18,7 @@ async function workbook(sheets: Record<string, Rows>, name: string) {
 const EVENT_HEAD = ["event_id", "event_name", "venue_capacity", "host_email", "reminder_gap_minutes", "rsvp_window_minutes"];
 const GUEST_HEAD = ["guest_id", "name", "email", "vip"];
 const eventRow = (eid: string, over: Partial<Record<(typeof EVENT_HEAD)[number], string | number>> = {}) =>
-  EVENT_HEAD.map((h) => (h in over ? over[h]! : ({ event_id: eid, event_name: "Upload Test", venue_capacity: 10, host_email: HOST, reminder_gap_minutes: 60, rsvp_window_minutes: 120 } as Record<string, string | number>)[h]));
+  EVENT_HEAD.map((h) => (h in over ? over[h]! : ({ event_id: eid, event_name: "Upload Test", venue_capacity: 10, host_email: hostAddress(eid), reminder_gap_minutes: 60, rsvp_window_minutes: 120 } as Record<string, string | number>)[h]));
 
 async function expectRejected(page: Page, file: Awaited<ReturnType<typeof workbook>>, ...lines: (string | RegExp)[]) {
   await gotoNew(page);
@@ -60,7 +59,7 @@ test.describe("upload", () => {
     const s = await getState(request);
     const inv = msgsOf(s, EV).filter((m) => m.kind === "invitation");
     expect(inv.map((m) => m.guest_id).sort()).toEqual(["G001", "G002", "G003", "G004", "G005"]);
-    expect(inv.every((m) => m.to_addr?.endsWith("@example.com"))).toBe(true);
+    for (const m of inv) expect(m.to_addr, "each invitation is addressed as in the sheet").toBe(guestAddress(EV, m.guest_id!));
     await openTab(page, "Uploads");
     await expect(page.getByRole("region", { name: `${EV}.xlsx` })).toContainText("Started");
   });
@@ -105,7 +104,7 @@ test.describe("upload", () => {
     await noGuestMail(request, EV);
     const rejected = msgsOf(await getState(request), EV).filter((m) => m.kind === "file_rejected");
     expect(rejected).toHaveLength(1);
-    expect(rejected[0].to_addr).toBe(HOST);
+    expect(rejected[0].to_addr).toBe(hostAddress(EV)); // the host address from the rejected sheet
     expect(rejected[0].subject).toBe(`[${EV}] File rejected`);
   });
 
